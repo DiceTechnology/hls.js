@@ -166,6 +166,7 @@ export type EMEControllerConfig = {
   requestMediaKeySystemAccessFunc: MediaKeyFunc | null;
   requireKeySystemAccessOnStart: boolean;
   reuseKeySessions: boolean;
+  requiresEncryptionInfoInAllInitSegments: boolean;
 };
 
 export interface FragmentLoaderConstructor {
@@ -525,6 +526,7 @@ export const hlsDefaultConfig: HlsConfig = {
     : null, // used by eme-controller
   requireKeySystemAccessOnStart: false, // used by eme-controller
   reuseKeySessions: false, // used by eme-controller
+  requiresEncryptionInfoInAllInitSegments: false,
   testBandwidth: true,
   progressive: false,
   lowLatencyMode: true,

@@ -1353,6 +1353,12 @@ export default class BaseStreamController
         );
         return null;
       }
+      // A position within the lookup tolerance before the first fragment is the first fragment. Aligning a playlist
+      // across discontinuities can leave its first fragment a rounding error after 0, which made `startLoad(0)` start
+      // at the live edge.
+      if (pos < start && start - pos <= config.maxFragLookUpTolerance) {
+        pos = start;
+      }
       // The real fragment start times for a live stream are only known after the PTS range for that level is known.
       // In order to discover the range, we load the best matching fragment for that level and demux it.
       // Do not load using live logic if the starting frag is requested - we want to use getFragmentAtPosition() so that

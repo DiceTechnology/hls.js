@@ -144,6 +144,10 @@ export function fakeEncryption(initSegment: Uint8Array) {
   const newEntries: Uint8Array[] = [];
   for (let i = 0; i < entryCount; i++) {
     const size = readUint32(stsdBox, entryOffset);
+    if (size < 8 || entryOffset + size > stsdBox.length) {
+      return initSegment;
+    }
+
     const fourCC = bin2str(stsdBox.subarray(entryOffset + 4, entryOffset + 8));
     const entry = stsdBox.subarray(entryOffset, entryOffset + size);
     let boxType: Uint8Array | undefined = undefined;
@@ -249,6 +253,10 @@ export function fakeEncryption(initSegment: Uint8Array) {
   let offset = 0;
   while (offset < initSegment.length) {
     const size = readUint32(initSegment, offset);
+    if (size < 8 || offset + size > initSegment.length) {
+      return initSegment;
+    }
+
     const type = bin2str(initSegment.subarray(offset + 4, offset + 8));
     if (type === 'moov') {
       out.push(patchedMoov);
@@ -258,7 +266,7 @@ export function fakeEncryption(initSegment: Uint8Array) {
     offset += size;
   }
 
-  const modifiedInitSegment = appendUint8Array(out[0], out[1]);
+  const modifiedInitSegment = out.reduce(appendUint8Array);
   logger.debug(
     'Use fakeEncryption for clear to drm transition with PlayReady DRM',
   );

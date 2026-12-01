@@ -376,6 +376,64 @@ describe('StreamController', function () {
     });
   });
 
+  describe('live start before the first fragment', function () {
+    let levelDetails: LevelDetails;
+    let fragments: MediaFragment[];
+
+    const createLiveDetails = (firstStart: number) => {
+      fragments = [0, 1, 2, 3, 4].map((sn) => {
+        const frag = new Fragment(PlaylistLevelType.MAIN, '') as MediaFragment;
+        frag.sn = sn;
+        frag.cc = 0;
+        frag.level = 0;
+        frag.duration = 6;
+        frag.setStart(firstStart + sn * 6);
+        return frag;
+      });
+      levelDetails = new LevelDetails('');
+      levelDetails.live = true;
+      levelDetails.PTSKnown = false;
+      levelDetails.startSN = 0;
+      levelDetails.endSN = 4;
+      levelDetails.fragments = fragments;
+      levelDetails.targetduration = 6;
+      levelDetails.totalduration = 30;
+    };
+
+    beforeEach(function () {
+      streamController['fragPrevious'] = null;
+      streamController['startFragRequested'] = false;
+      streamController['startPosition'] = 0;
+    });
+
+    it('loads the first fragment when it starts a rounding error after the position', function () {
+      createLiveDetails(7.8e-8);
+
+      const frag = streamController['getNextFragment'](0, levelDetails);
+
+      expect(frag).to.equal(fragments[0]);
+      expect(streamController['startPosition']).to.equal(0);
+    });
+
+    it('loads the first fragment when it starts within the lookup tolerance after the position', function () {
+      createLiveDetails(0.08);
+
+      const frag = streamController['getNextFragment'](0, levelDetails);
+
+      expect(frag).to.equal(fragments[0]);
+    });
+
+    it('starts at the live edge when the position is before the playlist by more than the lookup tolerance', function () {
+      createLiveDetails(60);
+      sinon.stub(hls, 'liveSyncPosition').get(() => 85);
+
+      const frag = streamController['getNextFragment'](0, levelDetails);
+
+      expect(frag).to.equal(fragments[4]);
+      expect(streamController['startPosition']).to.equal(85);
+    });
+  });
+
   describe('fragment loading', function () {
     function fragStateStub(state) {
       return sinon.stub(fragmentTracker, 'getState').callsFake(() => state);

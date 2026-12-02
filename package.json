@@ -147,5 +147,7 @@
     "typescript": "5.9.3",
     "url-toolkit": "2.2.5",
     "wrangler": "4.151.3"
-  }
+  },
+  "version": "1.7.5",
+  "upstreamVersion": "1.7.4"
 }

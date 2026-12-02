@@ -79,7 +79,7 @@ function readUint16(buffer: Uint8Array, offset: number): number {
   return val < 0 ? 65536 + val : val;
 }
 
-function readUint32(buffer: Uint8Array, offset: number): number {
+export function readUint32(buffer: Uint8Array, offset: number): number {
   const val =
     (buffer[offset] << 24) |
     (buffer[offset + 1] << 16) |

@@ -125,15 +125,15 @@ export function fakeEncryption(initSegment: Uint8Array) {
 
   // Only patch single trak files (no audio+video)
   const traks = findBox(moov, ['trak']);
-  if (!traks || traks.length > 1) {
+  if (traks.length !== 1) {
     return initSegment;
   }
 
   const trak = traks[0];
   const mdia = findBox(trak, ['mdia'])[0];
-  const minf = findBox(mdia, ['minf'])[0];
-  const stbl = findBox(minf, ['stbl'])[0];
-  const stsdBox = findBox(stbl, ['stsd'])[0];
+  const minf = mdia && findBox(mdia, ['minf'])[0];
+  const stbl = minf && findBox(minf, ['stbl'])[0];
+  const stsdBox = stbl && findBox(stbl, ['stsd'])[0];
   if (!mdia || !minf || !stbl || !stsdBox) {
     return initSegment;
   }

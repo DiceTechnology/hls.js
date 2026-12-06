@@ -6,6 +6,7 @@ import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
 import { Fragment } from '../../../src/loader/fragment';
 import { PlaylistLevelType } from '../../../src/types/loader';
+import { CaptionScreen } from '../../../src/utils/cea-608-parser';
 
 use(sinonChai);
 
@@ -31,6 +32,82 @@ describe('TimelineController', function () {
       expect(videoElement.textTracks.length).to.equal(1);
       timelineController.onMediaDetaching(Events.MEDIA_DETACHING, {});
       expect(videoElement.textTracks.length).to.equal(0);
+    });
+  });
+
+  describe('addCues with CEA-608 captions', function () {
+    const logger = {
+      log: () => {},
+      time: null,
+      verboseLevel: 0,
+    } as unknown as ConstructorParameters<typeof CaptionScreen>[0];
+    let track: TextTrack;
+
+    function screenWith(...lines: string[]): CaptionScreen {
+      const screen = new CaptionScreen(logger);
+      lines.forEach((line, i) => {
+        screen.currRow = 14 - (lines.length - 1) + i;
+        line.split('').forEach((char) => {
+          screen.insertChar(char.charCodeAt(0));
+        });
+      });
+      return screen;
+    }
+
+    function cueTexts(): string[] {
+      return Array.from(track.cues || []).map((cue) => (cue as VTTCue).text);
+    }
+
+    beforeEach(function () {
+      timelineController.captionsProperties = {
+        textTrack1: { label: 'English', languageCode: 'en' },
+      };
+      timelineController.createCaptionsTrack('textTrack1');
+      // Cues bypass the cache once video has been appended.
+      delete timelineController.cueCache.textTrack1;
+      track = timelineController.captionsTracks.textTrack1.track;
+    });
+
+    it('skips a reparsed screen that is shifted by a few milliseconds', function () {
+      timelineController.addCues('textTrack1', 10, 13, screenWith('Yeah.'), []);
+      // A parser reset gives the reparse fresh cue ranges.
+      timelineController.addCues(
+        'textTrack1',
+        10.05,
+        13.05,
+        screenWith('Yeah.'),
+        [],
+      );
+
+      expect(cueTexts()).to.deep.equal(['Yeah.']);
+    });
+
+    it('keeps the existing cues when the reparsed screen is truncated', function () {
+      timelineController.addCues(
+        'textTrack1',
+        10.05,
+        13.05,
+        screenWith('Is he', 'kicking?'),
+        [],
+      );
+      timelineController.addCues('textTrack1', 10, 13, screenWith('ng?'), []);
+
+      expect(cueTexts()).to.have.members(['Is he', 'kicking?']);
+    });
+
+    it('adds cues again after they were removed from the track', function () {
+      timelineController.addCues('textTrack1', 10, 13, screenWith('Yeah.'), []);
+      Array.from(track.cues || []).forEach((cue) => track.removeCue(cue));
+      timelineController.addCues('textTrack1', 10, 13, screenWith('Yeah.'), []);
+
+      expect(cueTexts()).to.deep.equal(['Yeah.']);
+    });
+
+    it('adds consecutive screens', function () {
+      timelineController.addCues('textTrack1', 10, 13, screenWith('One'), []);
+      timelineController.addCues('textTrack1', 13, 15, screenWith('Two'), []);
+
+      expect(cueTexts()).to.deep.equal(['One', 'Two']);
     });
   });
 

@@ -198,7 +198,10 @@ export class LevelKey implements DecryptData {
           // the playlist-key before the "encrypted" event. (Comment out to only use "encrypted" path.)
           this.pssh = mp4pssh(PlayReadyKeySystemUUID, null, keyBytes);
 
-          this.keyId = parsePlayReadyWRM(keyBytes);
+          // PlayReady Header v4.2+ can list several KIDs; KEYID picks the one for this playlist
+          if (!this.keyId) {
+            this.keyId = parsePlayReadyWRM(keyBytes);
+          }
 
           break;
         }
@@ -251,6 +254,9 @@ function getKeyIdFromPlayReadyKey(
 ) {
   const playReadyKey = levelKeys?.[KeySystemFormats.PLAYREADY];
   if (playReadyKey) {
+    if (playReadyKey.keyId) {
+      return playReadyKey.keyId;
+    }
     const playReadyKeyBytes = convertDataUriToArrayBytes(playReadyKey.uri);
     if (playReadyKeyBytes) {
       return parsePlayReadyWRM(playReadyKeyBytes);

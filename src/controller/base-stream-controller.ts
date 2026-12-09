@@ -1068,8 +1068,8 @@ export default class BaseStreamController
               .then(([keyLoadedData]) => {
                 if (
                   useKeyLoader &&
-                  (!keyLoadedData ||
-                    this.fragContextChanged(keyLoadedData.frag))
+                  ((frag.encrypted && !keyLoadedData) ||
+                    this.fragContextChanged(frag))
                 ) {
                   return null;
                 }
@@ -1161,7 +1161,10 @@ export default class BaseStreamController
     if (dataOnProgress && keyLoadingPromise) {
       result = keyLoadingPromise
         .then((keyLoadedData) => {
-          if (!keyLoadedData || this.fragContextChanged(keyLoadedData.frag)) {
+          if (
+            (frag.encrypted && !keyLoadedData) ||
+            this.fragContextChanged(frag)
+          ) {
             return null;
           }
           return this.fragmentLoader.load(

@@ -178,7 +178,15 @@ export function isPersistentSessionType(
   );
 }
 
-export function parsePlayReadyWRM(keyBytes: Uint8Array<ArrayBuffer>) {
+export function parsePlayReadyWRM(
+  keyBytes: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer> | null {
+  return parsePlayReadyWRMKeyIds(keyBytes)[0] || null;
+}
+
+export function parsePlayReadyWRMKeyIds(
+  keyBytes: Uint8Array<ArrayBuffer>,
+): Uint8Array<ArrayBuffer>[] {
   const keyBytesUtf16 = new Uint16Array(
     keyBytes.buffer,
     keyBytes.byteOffset,
@@ -193,8 +201,10 @@ export function parsePlayReadyWRM(keyBytes: Uint8Array<ArrayBuffer>) {
   );
   const parser = new DOMParser();
   const xmlDoc = parser.parseFromString(xmlKeyBytes, 'text/xml');
-  const keyData = xmlDoc.getElementsByTagName('KID')[0];
-  if (keyData) {
+  const keyElements = xmlDoc.getElementsByTagName('KID');
+  const keyIds: Uint8Array<ArrayBuffer>[] = [];
+  for (let i = 0; i < keyElements.length; i++) {
+    const keyData = keyElements[i];
     const keyId = keyData.childNodes[0]
       ? keyData.childNodes[0].nodeValue
       : keyData.getAttribute('VALUE');
@@ -203,8 +213,8 @@ export function parsePlayReadyWRM(keyBytes: Uint8Array<ArrayBuffer>) {
       // KID value in PRO is a base64-encoded little endian GUID interpretation of UUID
       // KID value in ‘tenc’ is a big endian UUID GUID interpretation of UUID
       changeEndianness(keyIdArray);
-      return keyIdArray;
+      keyIds.push(keyIdArray);
     }
   }
-  return null;
+  return keyIds;
 }

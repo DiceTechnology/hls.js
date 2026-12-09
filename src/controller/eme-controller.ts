@@ -195,6 +195,7 @@ class EMEController extends Logger implements ComponentAPI {
   private media: HTMLMediaElement | null = null;
   private mediaResolved?: () => void;
   private keyFormatPromise: Promise<KeySystemFormats> | null = null;
+  private mediaKeysOnManifest: Promise<void> | null = null;
   private keySystemAccessPromises: {
     [keysystem: string]: KeySystemAccessPromises | undefined;
   } = {};
@@ -533,6 +534,18 @@ class EMEController extends Logger implements ComponentAPI {
     encryptedFragments: Fragment[],
     startFragRequested: boolean,
   ): Promise<void> | null {
+    const mediaKeysOnManifest = this.mediaKeysOnManifest;
+    if (mediaKeysOnManifest) {
+      return mediaKeysOnManifest.then(() => {
+        if (!this.hls) {
+          return;
+        }
+        return (
+          this.loadClear(loadingFrag, encryptedFragments, startFragRequested) ||
+          undefined
+        );
+      });
+    }
     if (this.config.emeEnabled && !this.getSelectedKeySystemFormats().length) {
       // Access key-system with nearest key on start (loading frag is unencrypted)
       if (encryptedFragments.length) {
@@ -582,6 +595,13 @@ class EMEController extends Logger implements ComponentAPI {
   }
 
   public loadKey(frag: EncryptedFragment): Promise<LevelKey> {
+    const mediaKeysOnManifest = this.mediaKeysOnManifest;
+    if (mediaKeysOnManifest) {
+      return mediaKeysOnManifest.then(() => {
+        this.throwIfDestroyed();
+        return this.loadKey(frag);
+      });
+    }
     // Error immediately when encountering a key ID with this status again
     const levelKey = frag.decryptdata;
     const status = this.getKeyStatus(levelKey);
@@ -1753,6 +1773,7 @@ class EMEController extends Logger implements ComponentAPI {
 
   private _clear(keepMediaKeys: boolean = false) {
     this.keyFormatPromise = null;
+    this.mediaKeysOnManifest = null;
     if (!keepMediaKeys) {
       this.keySystemAccessPromises = {};
     }
@@ -1839,10 +1860,10 @@ class EMEController extends Logger implements ComponentAPI {
     event: Events.MANIFEST_LOADED,
     { sessionKeys }: ManifestLoadedData,
   ) {
-    if (!sessionKeys || !this.config.emeEnabled) {
+    if (!this.config.emeEnabled) {
       return;
     }
-    if (!this.keyFormatPromise) {
+    if (sessionKeys && !this.keyFormatPromise) {
       const keyFormats: KeySystemFormats[] = sessionKeys.reduce(
         (formats: KeySystemFormats[], sessionKey: LevelKey) => {
           if (
@@ -1862,6 +1883,39 @@ class EMEController extends Logger implements ComponentAPI {
       // when result is not used.
       this.keyFormatPromise.catch(() => {});
     }
+    if (this.config.setMediaKeysOnManifest) {
+      this.setMediaKeysOnManifest();
+    }
+  }
+
+  private setMediaKeysOnManifest() {
+    const keyFormatPromise = this.keyFormatPromise;
+    let keySystemAccess: Promise<void>;
+    if (keyFormatPromise) {
+      keySystemAccess = keyFormatPromise.then((keySystemFormat) => {
+        const keySystem = keySystemFormatToKeySystemDomain(keySystemFormat);
+        return this.getKeySystemAccess(keySystem ? [keySystem] : []);
+      });
+    } else {
+      const keySystemsInConfig = getKeySystemsForConfig(this.config);
+      if (!keySystemsInConfig.length) {
+        return;
+      }
+      this.log(
+        `Setting media-keys on manifest load for ${keySystemsInConfig.join(', ')}`,
+      );
+      keySystemAccess = this.getKeySystemAccess(keySystemsInConfig);
+    }
+    const mediaKeysOnManifest = keySystemAccess
+      .catch((error) => {
+        this.warn(`Could not set media-keys on manifest load: ${error}`);
+      })
+      .then(() => {
+        if (this.mediaKeysOnManifest === mediaKeysOnManifest) {
+          this.mediaKeysOnManifest = null;
+        }
+      });
+    this.mediaKeysOnManifest = mediaKeysOnManifest;
   }
 
   private removeSession(

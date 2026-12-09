@@ -233,6 +233,7 @@ export default class ErrorController
         return;
       case ErrorDetails.KEY_SYSTEM_SESSION_UPDATE_FAILED:
       case ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR:
+      case ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE:
       case ErrorDetails.KEY_SYSTEM_NO_SESSION:
         {
           data.errorAction = {

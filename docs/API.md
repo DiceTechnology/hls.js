@@ -3264,6 +3264,8 @@ Full list of errors is described below:
   - data: { type : `KEY_SYSTEM_ERROR`, details : `Hls.ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED`, fatal : `false` }
 - `Hls.ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR` - key-session status changed to "internal-error"
   - data: { type : `KEY_SYSTEM_ERROR`, details : `Hls.ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR`, fatal : `true` }
+- `Hls.ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE` - the license applied to the key-session for a fragment's key URI has no key status for the fragment's key ID
+  - data: { type : `KEY_SYSTEM_ERROR`, details : `Hls.ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE`, fatal : `false`, frag : fragment object, decryptdata : `LevelKey` }
 
 ### Other Errors
 

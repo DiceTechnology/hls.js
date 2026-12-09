@@ -1522,6 +1522,8 @@ export enum ErrorDetails {
     // (undocumented)
     KEY_SYSTEM_DESTROY_REMOVE_SESSION_ERROR = "keySystemDestroyRemoveSessionError",
     // (undocumented)
+    KEY_SYSTEM_KEY_NOT_IN_LICENSE = "keySystemKeyNotInLicense",
+    // (undocumented)
     KEY_SYSTEM_LICENSE_REQUEST_FAILED = "keySystemLicenseRequestFailed",
     // (undocumented)
     KEY_SYSTEM_NO_ACCESS = "keySystemNoAccess",

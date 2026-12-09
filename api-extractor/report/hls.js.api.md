@@ -1340,6 +1340,7 @@ export type EMEControllerConfig = {
     drmSystemOptions: DRMSystemOptions | undefined;
     requestMediaKeySystemAccessFunc: MediaKeyFunc | null;
     requireKeySystemAccessOnStart: boolean;
+    setMediaKeysOnManifest: boolean;
     reuseKeySessions: boolean;
     requiresEncryptionInfoInAllInitSegments: boolean;
 };

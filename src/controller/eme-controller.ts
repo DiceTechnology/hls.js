@@ -2158,7 +2158,11 @@ function isKeyStatusUsable(keyStatus: MediaKeyStatus): boolean {
 }
 
 function isKeyStatusRejected(keyStatus: MediaKeyStatus): boolean {
-  return keyStatus === 'internal-error' || keyStatus === 'output-restricted';
+  return (
+    keyStatus === 'internal-error' ||
+    keyStatus === 'output-restricted' ||
+    keyStatus === 'output-downscaled'
+  );
 }
 
 function getKeyStatusError(

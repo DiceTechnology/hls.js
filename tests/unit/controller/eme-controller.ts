@@ -1949,5 +1949,43 @@ describe('EMEController', function () {
           expect(errors[0].frag).to.equal(hdFrag);
         });
     });
+
+    it('rejects a downscaled key at load and when a loaded key becomes downscaled', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const loads = [sdFrag, hdFrag].map((frag) => emeController.loadKey(frag));
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'output-downscaled'],
+          ]);
+          const errors = getErrorEvents();
+          expect(errors).to.have.length(1);
+          expect(errors[0].details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(errors[0].fatal).to.be.false;
+          expect(errors[0].frag).to.equal(hdFrag);
+          return emeController.loadKey(getKeyFrag(hdKid)).then(
+            () => expect.fail('HD key should be rejected'),
+            (error) => error,
+          );
+        })
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+        });
+    });
   });
 });

@@ -1513,6 +1513,81 @@ describe('EMEController', function () {
           });
       });
 
+      it('rejects a distinct URI key restricted in the first license without requesting it', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const fragB = getEncryptedFrag(keyB);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(fragB).then(
+          () => expect.fail('key B should be rejected'),
+          (error) => error,
+        );
+
+        return drain()
+          .then(() => {
+            sessions[0].publishKeyStatuses([
+              [keyA.keyId!, 'usable'],
+              [keyB.keyId!, 'output-restricted'],
+            ]);
+            return Promise.all([pA, pB]);
+          })
+          .then(([, error]) => {
+            expect(error.data.details).to.equal(
+              ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+            );
+            expect(error.data.fatal).to.be.false;
+            expect(error.data.frag).to.equal(fragB);
+            expect(createSessionSpy).callCount(1);
+          });
+      });
+
+      it('rejects a distinct URI key missing from both the first license and its own', function () {
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout', 'performance'],
+        });
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const fragB = getEncryptedFrag(keyB);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(fragB).then(
+          () => expect.fail('key B should be rejected'),
+          (error) => error,
+        );
+
+        return clock
+          .tickAsync(0)
+          .then(() => {
+            sessions[0].publishKeyStatuses([[keyA.keyId!, 'usable']]);
+            return pA;
+          })
+          .then(() => clock.tickAsync(0))
+          .then(() => {
+            expect(createSessionSpy).callCount(2);
+            sessions[1].publishKeyStatuses([[keyA.keyId!, 'usable']]);
+            return clock.tickAsync(1000);
+          })
+          .then(() => pB)
+          .then((error) => {
+            expect(error.data.details).to.equal(
+              ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+            );
+            expect(error.data.fatal).to.be.false;
+            expect(error.data.frag).to.equal(fragB);
+            expect(createSessionSpy).callCount(2);
+          })
+          .finally(() => clock.restore());
+      });
+
       it('sets up sessions for distinct URIs in parallel when not enabled', function () {
         const sessions: DeferredMediaKeySessionMock[] = [];
         const createSessionSpy = setupSerialized(

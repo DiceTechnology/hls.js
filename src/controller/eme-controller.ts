@@ -41,6 +41,7 @@ import { stringify } from '../utils/safe-json-stringify';
 import { strToUtf8array } from '../utils/utf8-utils';
 import type { EMEControllerConfig, HlsConfig, LoadPolicy } from '../config';
 import type Hls from '../hls';
+import type { LevelDetails } from '../loader/level-details';
 import type { DecryptData } from '../loader/level-key';
 import type { ComponentAPI } from '../types/component-api';
 import type {
@@ -618,12 +619,26 @@ class EMEController extends Logger implements ComponentAPI {
 
   // Only trust a missing key ID when the session reports key IDs in the same form as playlist keys
   private hasPlaylistKeyStatus(context: MediaKeySessionContext): boolean {
+    const { keyStatuses } = context;
+    const hasStatus = (levelKey: LevelKey | undefined) =>
+      !!levelKey?.keyId &&
+      keyStatuses[arrayToHex(levelKey.keyId)] !== undefined;
     const levelKeys = this.activeLevelKeys();
     levelKeys.push(context.createdFor.levelKey);
-    return levelKeys.some(
-      (levelKey) =>
-        !!levelKey.keyId &&
-        context.keyStatuses[arrayToHex(levelKey.keyId)] !== undefined,
+    if (levelKeys.some(hasStatus)) {
+      return true;
+    }
+    const keyFormat = context.createdFor.levelKey.keyFormat;
+    const playlists: { details?: LevelDetails }[] = this.hls
+      ? (this.hls.levels as { details?: LevelDetails }[]).concat(
+          this.hls.allAudioTracks || [],
+        )
+      : [];
+    return playlists.some(
+      (playlist) =>
+        playlist.details?.encryptedFragments.some((frag) =>
+          hasStatus(frag.levelkeys?.[keyFormat]),
+        ) === true,
     );
   }
 

@@ -165,6 +165,7 @@ export type EMEControllerConfig = {
   drmSystemOptions: DRMSystemOptions | undefined;
   requestMediaKeySystemAccessFunc: MediaKeyFunc | null;
   requireKeySystemAccessOnStart: boolean;
+  setMediaKeysOnManifest: boolean;
   reuseKeySessions: boolean;
   requiresEncryptionInfoInAllInitSegments: boolean;
 };
@@ -525,6 +526,7 @@ export const hlsDefaultConfig: HlsConfig = {
     ? requestMediaKeySystemAccess
     : null, // used by eme-controller
   requireKeySystemAccessOnStart: false, // used by eme-controller
+  setMediaKeysOnManifest: false, // used by eme-controller
   reuseKeySessions: false, // used by eme-controller
   requiresEncryptionInfoInAllInitSegments: false,
   testBandwidth: true,

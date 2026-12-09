@@ -6,9 +6,12 @@ import sinonChai from 'sinon-chai';
 import EMEController from '../../../src/controller/eme-controller';
 import { ErrorDetails } from '../../../src/errors';
 import { Events } from '../../../src/events';
+import Hls from '../../../src/hls';
 import { Fragment } from '../../../src/loader/fragment';
 import { LevelKey } from '../../../src/loader/level-key';
+import { LoadStats } from '../../../src/loader/load-stats';
 import { PlaylistLevelType } from '../../../src/types/loader';
+import { AttrList } from '../../../src/utils/attr-list';
 import { arrayToHex, hexToArrayBuffer } from '../../../src/utils/hex';
 import { changeEndianness } from '../../../src/utils/keysystem-util';
 import {
@@ -1471,6 +1474,313 @@ describe('EMEController', function () {
       clearKeyIdsSpy.restore();
 
       expect(keyIdsCleared).to.be.false;
+    });
+  });
+
+  describe('setMediaKeysOnManifest', function () {
+    const widevineFormat = 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
+    let mediaKeys: MediaKeysMock;
+    let createSessionSpy: sinon.SinonSpy;
+    let reqMediaKsAccessSpy: sinon.SinonSpy;
+    let licenseRequests: sinon.SinonFakeXMLHttpRequest[];
+
+    const setup = (config: { [key: string]: any } = {}) => {
+      mediaKeys = new MediaKeysMock();
+      createSessionSpy = sinon.spy(mediaKeys, 'createSession');
+      reqMediaKsAccessSpy = sinon.spy(() =>
+        Promise.resolve({
+          keySystem: 'com.widevine.alpha',
+          createMediaKeys: () => Promise.resolve(mediaKeys),
+        }),
+      );
+      setupEach({
+        emeEnabled: true,
+        setMediaKeysOnManifest: true,
+        drmSystems: { 'com.widevine.alpha': { licenseUrl: 'http://noop' } },
+        requestMediaKeySystemAccessFunc: reqMediaKsAccessSpy,
+        ...config,
+      });
+      licenseRequests = [];
+      sinonFakeXMLHttpRequestStatic.onCreate = (xhr) => {
+        licenseRequests.push(xhr);
+        self.setTimeout(() => {
+          (xhr as any).response = new Uint8Array();
+          xhr.respond(200, {}, '');
+        }, 0);
+      };
+    };
+
+    const attachMedia = () =>
+      emeController.onMediaAttached(Events.MEDIA_ATTACHED, {
+        media: media as any as HTMLMediaElement,
+      });
+
+    const loadManifest = (sessionKeys: LevelKey[] | null) =>
+      emeController.onManifestLoaded(Events.MANIFEST_LOADED, {
+        sessionKeys,
+      } as any);
+
+    const deferSetMediaKeys = () => {
+      let resolveSetMediaKeys!: () => void;
+      media.setMediaKeys = sinon.spy(
+        (keys: MediaKeys | null) =>
+          new Promise<void>((resolve) => {
+            resolveSetMediaKeys = resolve;
+          }),
+      );
+      return () => resolveSetMediaKeys();
+    };
+
+    const isSettled = (promise: Promise<unknown>) => {
+      let settled = false;
+      promise.then(
+        () => (settled = true),
+        () => (settled = true),
+      );
+      return drain().then(() => settled);
+    };
+
+    it('sets MediaKeys on manifest load with session keys when media is attached', async function () {
+      setup();
+      attachMedia();
+      loadManifest([getParsedLevelKey('data://key-uri', widevineFormat)]);
+      await drain();
+
+      expect(reqMediaKsAccessSpy).callCount(1);
+      expect(media.setMediaKeys).callCount(1);
+      expect(media.setMediaKeys).calledWith(mediaKeys);
+      expect(createSessionSpy).callCount(0);
+      expect(licenseRequests).to.be.empty;
+    });
+
+    it('sets MediaKeys on manifest load without session keys for configured key systems', async function () {
+      setup();
+      attachMedia();
+      loadManifest(null);
+      await drain();
+
+      expect(reqMediaKsAccessSpy).callCount(1);
+      expect(reqMediaKsAccessSpy.args[0][0]).to.equal(KeySystems.WIDEVINE);
+      expect(media.setMediaKeys).callCount(1);
+      expect(media.setMediaKeys).calledWith(mediaKeys);
+      expect(createSessionSpy).callCount(0);
+      expect(licenseRequests).to.be.empty;
+    });
+
+    it('requests key-system access with the codecs of the manifest levels', async function () {
+      setup();
+      const hls = new Hls({
+        emeEnabled: true,
+        setMediaKeysOnManifest: true,
+        drmSystems: { 'com.widevine.alpha': { licenseUrl: 'http://noop' } },
+        requestMediaKeySystemAccessFunc: reqMediaKsAccessSpy,
+      });
+      hls.trigger(Events.MANIFEST_LOADED, {
+        levels: [
+          {
+            attrs: new AttrList({}),
+            bitrate: 500000,
+            name: '',
+            url: 'http://www.example.com/0.m3u8',
+            audioCodec: 'mp4a.40.2',
+            videoCodec: 'avc1.64001f',
+          },
+        ],
+        audioTracks: [],
+        iframeVariants: [],
+        url: 'http://www.example.com/main.m3u8',
+        stats: new LoadStats(),
+        networkDetails: null,
+        sessionData: null,
+        sessionKeys: null,
+        contentSteering: null,
+        startTimeOffset: null,
+        variableList: null,
+      } as any);
+      await drain();
+      hls.destroy();
+
+      expect(reqMediaKsAccessSpy).callCount(1);
+      const [keySystemConfig] = reqMediaKsAccessSpy.args[0][1];
+      expect(keySystemConfig.videoCapabilities[0].contentType).to.equal(
+        'video/mp4; codecs=avc1.64001f',
+      );
+    });
+
+    it('sets MediaKeys on attach when media is attached after manifest load', async function () {
+      setup();
+      loadManifest([getParsedLevelKey('data://key-uri', widevineFormat)]);
+      await drain();
+      expect(reqMediaKsAccessSpy).callCount(1);
+      expect(media.setMediaKeys).callCount(0);
+
+      attachMedia();
+      await drain();
+
+      expect(media.setMediaKeys).callCount(1);
+      expect(media.setMediaKeys).calledWith(mediaKeys);
+      expect(createSessionSpy).callCount(0);
+      expect(licenseRequests).to.be.empty;
+    });
+
+    it('does not set MediaKeys on manifest load when disabled', async function () {
+      setup({ setMediaKeysOnManifest: false });
+      attachMedia();
+      loadManifest([getParsedLevelKey('data://key-uri', widevineFormat)]);
+      await drain();
+
+      expect(reqMediaKsAccessSpy).callCount(1);
+      expect(media.setMediaKeys).callCount(0);
+      expect(
+        emeController.loadClear(
+          new Fragment(PlaylistLevelType.MAIN, ''),
+          [],
+          false,
+        ),
+      ).to.equal(null);
+    });
+
+    it('blocks clear fragment loading until MediaKeys are set', async function () {
+      setup();
+      const resolveSetMediaKeys = deferSetMediaKeys();
+      attachMedia();
+      loadManifest([getParsedLevelKey('data://key-uri', widevineFormat)]);
+      await drain();
+      expect(media.setMediaKeys).callCount(1);
+
+      const clearLoad = emeController.loadClear(
+        new Fragment(PlaylistLevelType.MAIN, ''),
+        [],
+        false,
+      );
+      expect(clearLoad).to.be.a('Promise');
+      expect(await isSettled(clearLoad!)).to.be.false;
+
+      resolveSetMediaKeys();
+      expect(await isSettled(clearLoad!)).to.be.true;
+    });
+
+    it('does not create a key session before MediaKeys are set', async function () {
+      setup();
+      const resolveSetMediaKeys = deferSetMediaKeys();
+      attachMedia();
+      loadManifest(null);
+      await drain();
+
+      const keyLoad = emeController.loadKey(
+        getEncryptedFrag(getParsedLevelKey('data://key-uri', widevineFormat)),
+      );
+      await drain();
+      expect(createSessionSpy).callCount(0);
+
+      resolveSetMediaKeys();
+      await keyLoad;
+      expect(media.setMediaKeys).callCount(1);
+      expect(createSessionSpy).callCount(1);
+    });
+
+    it('falls back to loading keys when setting MediaKeys on manifest load fails', async function () {
+      setup();
+      const setMediaKeys = sinon.stub<[MediaKeys | null], Promise<void>>();
+      setMediaKeys.onFirstCall().rejects(new Error('InvalidStateError'));
+      setMediaKeys.resolves();
+      media.setMediaKeys = setMediaKeys;
+      attachMedia();
+      loadManifest(null);
+      await drain();
+
+      expect(setMediaKeys).callCount(1);
+      expect(emeController.hls.trigger).not.to.have.been.called;
+      expect(
+        emeController.loadClear(
+          new Fragment(PlaylistLevelType.MAIN, ''),
+          [],
+          false,
+        ),
+      ).to.equal(null);
+
+      await emeController.loadKey(
+        getEncryptedFrag(getParsedLevelKey('data://key-uri', widevineFormat)),
+      );
+      expect(setMediaKeys).callCount(2);
+      expect(createSessionSpy).callCount(1);
+    });
+
+    it('does not report an error when key-system access fails on manifest load', async function () {
+      setup({
+        requestMediaKeySystemAccessFunc: () =>
+          Promise.reject(new Error('not supported')),
+      });
+      attachMedia();
+      loadManifest(null);
+      await drain();
+
+      expect(emeController.hls.trigger).not.to.have.been.called;
+      expect(
+        emeController.loadClear(
+          new Fragment(PlaylistLevelType.MAIN, ''),
+          [],
+          false,
+        ),
+      ).to.equal(null);
+    });
+
+    it('stops blocking fragment loading when a new source is loaded before media is attached', async function () {
+      setup();
+      loadManifest(null);
+      await drain();
+      const clearLoad = emeController.loadClear(
+        new Fragment(PlaylistLevelType.MAIN, ''),
+        [],
+        false,
+      );
+
+      emeController.onManifestLoading();
+
+      expect(
+        emeController.loadClear(
+          new Fragment(PlaylistLevelType.MAIN, ''),
+          [],
+          false,
+        ),
+      ).to.equal(null);
+      await clearLoad;
+      expect(emeController.hls.trigger).not.to.have.been.called;
+    });
+
+    it('stops blocking fragment loading when destroyed before media is attached', async function () {
+      setup();
+      loadManifest(null);
+      await drain();
+      const clearLoad = emeController.loadClear(
+        new Fragment(PlaylistLevelType.MAIN, ''),
+        [],
+        false,
+      );
+
+      emeController.destroy();
+
+      await clearLoad;
+      expect(media.setMediaKeys).callCount(0);
+    });
+
+    it('rejects key loading when destroyed before media is attached', async function () {
+      setup();
+      loadManifest(null);
+      await drain();
+      const keyLoad = emeController.loadKey(
+        getEncryptedFrag(getParsedLevelKey('data://key-uri', widevineFormat)),
+      );
+
+      emeController.destroy();
+
+      await keyLoad.then(
+        () => {
+          throw new Error('Expected key load to reject');
+        },
+        (error) => expect(error.message).to.equal('invalid state'),
+      );
+      expect(media.setMediaKeys).callCount(0);
     });
   });
 

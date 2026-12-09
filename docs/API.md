@@ -148,6 +148,7 @@ See [API Reference](https://hlsjs-dev.video-dev.org/api-docs/) for a complete li
   - [`drmSystemOptions`](#drmsystemoptions)
   - [`requestMediaKeySystemAccessFunc`](#requestmediakeysystemaccessfunc)
   - [`requireKeySystemAccessOnStart`](#requirekeysystemaccessonstart)
+  - [`setMediaKeysOnManifest`](#setmediakeysonmanifest)
   - [`reuseKeySessions`](#reusekeysessions)
   - [`cmcd`](#cmcd)
   - [`enableInterstitialPlayback`](#enableinterstitialplayback)
@@ -1879,6 +1880,16 @@ var hls new Hls({
 When set to `true`, key-system access is requested for the key systems configured in [`drmSystems`](#drmsystems) before loading starts, rather than lazily once an `EXT-X-KEY` or `EXT-X-SESSION-KEY` tag is encountered.
 
 Use this with streams that begin with clear content and transition to encrypted content, where setting up MediaKeys after the first segments have been appended can break decoding. See [#7216](https://github.com/video-dev/hls.js/issues/7216) for the Chrome `PIPELINE_DECODE_ERROR` case this addresses.
+
+### `setMediaKeysOnManifest`
+
+(default: `false`)
+
+When set to `true`, key-system access is requested, MediaKeys are created and set on the media element as soon as the multivariant playlist is loaded, without waiting for a media playlist or segment. The key system is selected from `EXT-X-SESSION-KEY` tags when present, otherwise it is the first supported key system configured in [`drmSystems`](#drmsystems), tried in the order FairPlay, Widevine, PlayReady, ClearKey. If media is not attached yet, MediaKeys are set once it is.
+
+Segment loading waits until MediaKeys are set, so they are in place before anything is appended, including clear content at the start of a stream. Unlike [`requireKeySystemAccessOnStart`](#requirekeysystemaccessonstart), this starts before the first segment is requested and also applies to streams with `EXT-X-SESSION-KEY` tags. No key session or license request is made until a key is needed. If setting MediaKeys fails at this point, keys are loaded as they would be with this option disabled.
+
+Enable this only for protected content. With [`drmSystems`](#drmsystems) configured, MediaKeys are also set for streams with no encryption.
 
 ### `reuseKeySessions`
 

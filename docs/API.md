@@ -145,6 +145,7 @@ See [API Reference](https://hlsjs-dev.video-dev.org/api-docs/) for a complete li
   - [`licenseResponseCallback`](#licenseresponsecallback)
   - [`drmSystems`](#drmsystems)
   - [`drmSystems[KEY-SYSTEM].generateRequest](#drmsystemskey-systemgeneraterequest)
+  - [`drmSystems[KEY-SYSTEM].serializeKeySessions`](#drmsystemskey-systemserializekeysessions)
   - [`drmSystemOptions`](#drmsystemoptions)
   - [`requestMediaKeySystemAccessFunc`](#requestmediakeysystemaccessfunc)
   - [`requireKeySystemAccessOnStart`](#requirekeysystemaccessonstart)
@@ -1834,6 +1835,16 @@ also key-systems defined in `drmSystems`.
 
 Used to map initData or generate initData for playlist keys before
 MediaKeySession `generateRequest` is called.
+
+### `drmSystems[KEY-SYSTEM].serializeKeySessions`
+
+(default: `false`)
+
+When set to `true`, key sessions for playlist keys with different URIs are set up one at a time instead of in parallel. A key waits for the license of the previous key to be applied, then uses that key session if the license included its key ID. Otherwise, it gets its own key session and license request.
+
+Use this when the license server returns every key the viewer is entitled to in each license, but the playlists have a different key URI per key (for example, a separate single-KID PSSH for audio, SD and HD). This avoids one license request per key at startup. Note that a slow license request also delays keys that are not in its license.
+
+This option is ignored for `'com.apple.fps'`, which needs a license request per key.
 
 ### `drmSystemOptions`
 

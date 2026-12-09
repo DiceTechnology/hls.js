@@ -139,6 +139,7 @@ export type DRMSystemConfiguration = {
       reason: LicenseRequestReason;
     },
   ) => GenerateRequestFilterResult;
+  serializeKeySessions?: boolean;
 };
 
 export type DRMSystemsConfiguration = Partial<

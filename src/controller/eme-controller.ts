@@ -674,13 +674,22 @@ class EMEController extends Logger implements ComponentAPI {
     }
     // Block concurrent loadKey calls for the same Key URI on a single
     // in-flight setup so we never create duplicate sessions for that URI
-    // (#7796). Distinct URIs proceed in parallel. Waiters re-enter
+    // (#7796). Distinct URIs proceed in parallel, unless the key-system is
+    // configured with `serializeKeySessions`. Waiters re-enter
     // `resolveSessionForKey` after the predecessor settles so they can
     // share sessions containing their keyId's key-status, or generate
     // their own license request and key session if the license server
     // does not produce multiple key statuses.
-    const uri = levelKey.uri;
-    const previous = this.sessionSetupByUri[uri];
+    const keySystem = keySystemFormatToKeySystemDomain(
+      levelKey.keyFormat as KeySystemFormats,
+    );
+    const setupKey =
+      keySystem &&
+      keySystem !== KeySystems.FAIRPLAY &&
+      this.config.drmSystems?.[keySystem]?.serializeKeySessions
+        ? levelKey.keyFormat
+        : levelKey.uri;
+    const previous = this.sessionSetupByUri[setupKey];
     let setup: Promise<MediaKeySessionContext>;
     if (previous === undefined) {
       setup = this.resolveSessionForKey(levelKey, reason);
@@ -692,10 +701,10 @@ class EMEController extends Logger implements ComponentAPI {
           return this.resolveSessionForKey(levelKey, reason);
         });
     }
-    this.sessionSetupByUri[uri] = setup;
+    this.sessionSetupByUri[setupKey] = setup;
     const cleanup = () => {
-      if (this.sessionSetupByUri[uri] === setup) {
-        delete this.sessionSetupByUri[uri];
+      if (this.sessionSetupByUri[setupKey] === setup) {
+        delete this.sessionSetupByUri[setupKey];
       }
     };
     setup.then(cleanup, cleanup);

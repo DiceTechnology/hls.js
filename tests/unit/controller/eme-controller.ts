@@ -1145,9 +1145,19 @@ describe('EMEController', function () {
         this._keyStatuses.set(keyId, 'usable');
         this.emit('keystatuseschange', {});
       }
+
+      publishKeyStatuses(statuses: [Uint8Array, MediaKeyStatus][]) {
+        statuses.forEach(([keyId, status]) =>
+          this._keyStatuses.set(keyId, status),
+        );
+        this.emit('keystatuseschange', {});
+      }
     }
 
-    const buildKsAccessSpy = (sessions: DeferredMediaKeySessionMock[]) => {
+    const buildKsAccessSpy = (
+      sessions: DeferredMediaKeySessionMock[],
+      keySystem: string = 'com.apple.fps',
+    ) => {
       const createSessionSpy = sinon.spy(() => {
         const session = new DeferredMediaKeySessionMock();
         sessions.push(session);
@@ -1155,7 +1165,7 @@ describe('EMEController', function () {
       });
       const reqMediaKsAccessSpy = sinon.spy(function () {
         return Promise.resolve({
-          keySystem: 'com.apple.fps',
+          keySystem,
           createMediaKeys: sinon.spy(() =>
             Promise.resolve({
               setServerCertificate: () => Promise.resolve(),
@@ -1380,6 +1390,166 @@ describe('EMEController', function () {
           expect(createSessionSpy.callCount).to.be.at.least(2);
           expect(emeController.mediaKeySessions.length).to.equal(1);
         });
+    });
+
+    describe('serializeKeySessions', function () {
+      const setupSerialized = (
+        sessions: DeferredMediaKeySessionMock[],
+        keySystem: KeySystems,
+        serializeKeySessions: boolean,
+      ) => {
+        const { reqMediaKsAccessSpy, createSessionSpy } = buildKsAccessSpy(
+          sessions,
+          keySystem,
+        );
+        setupEach({
+          emeEnabled: true,
+          drmSystems: {
+            [keySystem]: { licenseUrl: 'http://noop', serializeKeySessions },
+          },
+          requestMediaKeySystemAccessFunc: reqMediaKsAccessSpy,
+        });
+        respondToXhrEmpty();
+        emeController.onMediaAttached(Events.MEDIA_ATTACHED, {
+          media: media as any as HTMLMediaElement,
+        });
+        return createSessionSpy;
+      };
+
+      const getKeys = (format: KeySystemFormats) => {
+        const keyA = getParsedLevelKey('data://key-uri-A', format);
+        keyA.keyId = new Uint8Array(16).fill(0xa1);
+        const keyB = getParsedLevelKey('data://key-uri-B', format);
+        keyB.keyId = new Uint8Array(16).fill(0xb2);
+        return { keyA, keyB };
+      };
+
+      it('reuses the first session for a distinct URI whose key is in its license', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(getEncryptedFrag(keyB));
+
+        return drain()
+          .then(() => {
+            expect(createSessionSpy).callCount(1);
+            sessions[0].publishKeyStatuses([
+              [keyA.keyId!, 'usable'],
+              [keyB.keyId!, 'usable'],
+            ]);
+            return Promise.all([pA, pB]);
+          })
+          .then(() => {
+            expect(createSessionSpy).callCount(1);
+            expect(emeController.mediaKeySessions.length).to.equal(1);
+          });
+      });
+
+      it('requests a license for a distinct URI after the first setup when its key is missing', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(getEncryptedFrag(keyB));
+
+        return drain()
+          .then(() => {
+            expect(createSessionSpy).callCount(1);
+            sessions[0].publishKeyStatus(keyA.keyId!);
+            return pA;
+          })
+          .then(() => drain())
+          .then(() => {
+            expect(createSessionSpy).callCount(2);
+            sessions[1].publishKeyStatus(keyB.keyId!);
+            return pB;
+          })
+          .then(() => {
+            expect(emeController.mediaKeySessions.length).to.equal(2);
+          });
+      });
+
+      it('reuses the first session when its own key has an internal-error status and the other key is usable', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(getEncryptedFrag(keyB));
+
+        return drain()
+          .then(() => {
+            expect(createSessionSpy).callCount(1);
+            sessions[0].publishKeyStatuses([
+              [keyA.keyId!, 'internal-error'],
+              [keyB.keyId!, 'usable'],
+            ]);
+            return pB;
+          })
+          .then(() => {
+            expect(createSessionSpy).callCount(1);
+            expect(emeController.mediaKeySessions.length).to.equal(1);
+            return pA;
+          });
+      });
+
+      it('sets up sessions for distinct URIs in parallel when not enabled', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.WIDEVINE,
+          false,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.WIDEVINE);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(getEncryptedFrag(keyB));
+
+        return drain()
+          .then(() => {
+            expect(createSessionSpy).callCount(2);
+            sessions[0].publishKeyStatus(keyA.keyId!);
+            sessions[1].publishKeyStatus(keyB.keyId!);
+            return Promise.all([pA, pB]);
+          })
+          .then(() => {
+            expect(emeController.mediaKeySessions.length).to.equal(2);
+          });
+      });
+
+      it('is not applied to FairPlay', function () {
+        const sessions: DeferredMediaKeySessionMock[] = [];
+        const createSessionSpy = setupSerialized(
+          sessions,
+          KeySystems.FAIRPLAY,
+          true,
+        );
+        const { keyA, keyB } = getKeys(KeySystemFormats.FAIRPLAY);
+        const pA = emeController.loadKey(getEncryptedFrag(keyA));
+        const pB = emeController.loadKey(getEncryptedFrag(keyB));
+
+        return drain()
+          .then(() => {
+            expect(createSessionSpy).callCount(2);
+            sessions[0].publishKeyStatus(keyA.keyId!);
+            sessions[1].publishKeyStatus(keyB.keyId!);
+            return Promise.all([pA, pB]);
+          })
+          .then(() => {
+            expect(emeController.mediaKeySessions.length).to.equal(2);
+          });
+      });
     });
   });
 

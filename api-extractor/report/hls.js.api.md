@@ -1251,6 +1251,7 @@ export type DRMSystemConfiguration = {
         decryptdata: LevelKey;
         reason: LicenseRequestReason;
     }) => GenerateRequestFilterResult;
+    serializeKeySessions?: boolean;
 };
 
 // Warning: (ae-missing-release-tag) "DRMSystemOptions" is part of the package's API, but it is missing a release tag (@alpha, @beta, @public, or @internal)

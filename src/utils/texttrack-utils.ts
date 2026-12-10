@@ -98,6 +98,48 @@ export function addCueToTrack(track: TextTrack, cue: VTTCue) {
   }
 }
 
+// True when one cue in the track covers more than `ratio` of [start, end].
+export function hasCueOverlapping(
+  track: TextTrack,
+  start: number,
+  end: number,
+  ratio: number,
+): boolean {
+  const duration = end - start;
+  if (duration <= 0) {
+    return false;
+  }
+
+  const mode = track.mode;
+  if (mode === 'disabled') {
+    track.mode = 'hidden';
+  }
+
+  let found = false;
+  const cues = track.cues;
+  if (cues) {
+    for (let i = 0; i < cues.length; i++) {
+      const cue = cues[i];
+      if (cue.startTime >= end) {
+        break;
+      }
+
+      const overlap =
+        Math.min(cue.endTime, end) - Math.max(cue.startTime, start);
+      if (overlap / duration > ratio) {
+        found = true;
+        break;
+      }
+    }
+  }
+
+  if (mode === 'disabled') {
+    track.mode = mode;
+  }
+
+  return found;
+}
+
 export function removeCuesInRange(
   track: TextTrack,
   start: number,

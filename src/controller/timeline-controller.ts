@@ -8,6 +8,7 @@ import OutputFilter from '../utils/output-filter';
 import {
   addCueToTrack,
   createTrackNode,
+  hasCueOverlapping,
   removeCuesInRange,
 } from '../utils/texttrack-utils';
 import { parseWebVTT } from '../utils/webvtt-parser';
@@ -175,6 +176,11 @@ export class TimelineController implements ComponentAPI {
         }
       } else {
         const track = this.captionsTracks[trackName].track;
+        // A parser reset clears cueRanges, and a reload from another level
+        // shifts cue times slightly, so check the cues still in the track.
+        if (hasCueOverlapping(track, startTime, endTime, 0.5)) {
+          return;
+        }
         this.Cues.newCue(track, startTime, endTime, screen);
       }
     } else {

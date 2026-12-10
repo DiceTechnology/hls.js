@@ -2416,6 +2416,86 @@ describe('EMEController', function () {
         });
     });
 
+    it('resolves a pending key once a license for another URI makes it usable', function () {
+      const audioFrag = getKeyFrag(
+        audioKid,
+        PlaylistLevelType.AUDIO,
+        'data://audio-uri',
+      );
+      const sdFrag = getKeyFrag(sdKid, PlaylistLevelType.MAIN, 'data://sd-uri');
+      const loads = [audioFrag, sdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      return drain()
+        .then(() => {
+          expect(createSessionSpy).callCount(2);
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then((levelKeys) => {
+          expect(levelKeys).to.deep.equal([
+            audioFrag.decryptdata,
+            sdFrag.decryptdata,
+          ]);
+          sessions[1].setKeyStatuses([[sdKid, 'usable']]);
+          return drain();
+        })
+        .then(() => {
+          expect(licenseRequestCount).to.equal(2);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('ignores a failed license request for a key another license made usable', function () {
+      const xhrs: sinon.SinonFakeXMLHttpRequest[] = [];
+      sinonFakeXMLHttpRequestStatic.onCreate = (
+        xhr: sinon.SinonFakeXMLHttpRequest,
+      ) => {
+        xhrs.push(xhr);
+      };
+      const audioFrag = getKeyFrag(
+        audioKid,
+        PlaylistLevelType.AUDIO,
+        'data://audio-uri',
+      );
+      const sdFrag = getKeyFrag(sdKid, PlaylistLevelType.MAIN, 'data://sd-uri');
+      const loads = [audioFrag, sdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      return drain()
+        .then(() => drain())
+        .then(() => {
+          expect(xhrs.length).to.equal(2);
+          (xhrs[0] as any).response = new Uint8Array();
+          xhrs[0].respond(200, {}, '');
+          return drain();
+        })
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then(() => {
+          xhrs[1].respond(403, {}, '');
+          return drain().then(() => drain());
+        })
+        .then(() => {
+          expect(getErrorEvents()).to.be.empty;
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+          return emeController.loadKey(
+            getKeyFrag(sdKid, PlaylistLevelType.MAIN, 'data://sd-uri'),
+          );
+        })
+        .then(() => {
+          expect(xhrs.length).to.equal(2);
+        });
+    });
+
     it('fails the license request when no key is usable', function () {
       const sdFrag = getKeyFrag(sdKid);
       const sdLoad = emeController.loadKey(sdFrag).then(

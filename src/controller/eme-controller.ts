@@ -41,6 +41,7 @@ import { stringify } from '../utils/safe-json-stringify';
 import { strToUtf8array } from '../utils/utf8-utils';
 import type { EMEControllerConfig, HlsConfig, LoadPolicy } from '../config';
 import type Hls from '../hls';
+import type { LevelDetails } from '../loader/level-details';
 import type { DecryptData } from '../loader/level-key';
 import type { ComponentAPI } from '../types/component-api';
 import type {
@@ -77,6 +78,7 @@ class LicenseAndKeysRequestEmitter {
     'initialized';
   requestErrors: { status: number; message: string }[] = [];
   licenseXhr?: XMLHttpRequest;
+  licenseAppliedAt?: number;
   onmessage?: (this: MediaKeySession, ev: MediaKeyMessageEvent) => any;
   onkeystatuseschange?: (this: MediaKeySession, ev: Event) => any;
 
@@ -132,6 +134,8 @@ class LicenseAndKeysRequestEmitter {
     this.onmessage = this.onkeystatuseschange = undefined;
   }
 }
+
+const KEY_STATUS_TIMEOUT = 1000;
 
 export type LicenseRequestReason =
   | 'playlist-key'
@@ -207,6 +211,8 @@ class EMEController extends Logger implements ComponentAPI {
 
   // Tracks active `main`, `audio` (playlistType), and `previous[]` (array) of encrypted fragments and LevelKey objects
   private activeKeys: ActiveKeys = {};
+  // Last fragment released for playback with each key ID
+  private loadedKeyFrags: { [keyId: string]: EncryptedFragment } = {};
 
   private mediaKeys: MediaKeys | null = null;
   private setMediaKeysChain: Promise<void> =
@@ -572,25 +578,156 @@ class EMEController extends Logger implements ComponentAPI {
 
   private getKeyStatus(decryptdata: LevelKey): MediaKeyStatus | undefined {
     const { mediaKeySessions } = this;
+    let firstStatus: MediaKeyStatus | undefined;
     for (let i = 0; i < mediaKeySessions.length; i++) {
       const status = getKeyStatus(decryptdata, mediaKeySessions[i]);
-      if (status) {
+      if (status && isKeyStatusUsable(status)) {
         return status;
+      }
+      firstStatus ||= status;
+    }
+    return firstStatus;
+  }
+
+  private getLicenseMissingKey(
+    levelKey: LevelKey,
+  ): LicenseAndKeysRequestEmitter | undefined {
+    const keyId = levelKey.keyId;
+    if (!keyId || this.getKeyStatus(levelKey)) {
+      return undefined;
+    }
+    const keySystem = keySystemFormatToKeySystemDomain(
+      levelKey.keyFormat as KeySystemFormats,
+    );
+    const { mediaKeySessions } = this;
+    for (let i = 0; i < mediaKeySessions.length; i++) {
+      const context = mediaKeySessions[i];
+      const request = context.keyRequests[levelKey.uri] as
+        | LicenseAndKeysRequestEmitter
+        | undefined;
+      if (
+        request?.licenseAppliedAt !== undefined &&
+        context.keySystem === keySystem &&
+        (context.mediaKeysSession as MediaKeySession | undefined) &&
+        this.hasPlaylistKeyStatus(context)
+      ) {
+        return request;
       }
     }
     return undefined;
   }
 
-  public loadKey(frag: EncryptedFragment): Promise<LevelKey> {
-    // Error immediately when encountering a key ID with this status again
-    const levelKey = frag.decryptdata;
+  // Only trust a missing key ID when the session reports key IDs in the same form as playlist keys
+  private hasPlaylistKeyStatus(context: MediaKeySessionContext): boolean {
+    const { keyStatuses } = context;
+    const hasStatus = (levelKey: LevelKey | undefined) =>
+      !!levelKey?.keyId &&
+      keyStatuses[arrayToHex(levelKey.keyId)] !== undefined;
+    const levelKeys = this.activeLevelKeys();
+    levelKeys.push(context.createdFor.levelKey);
+    if (levelKeys.some(hasStatus)) {
+      return true;
+    }
+    const keyFormat = context.createdFor.levelKey.keyFormat;
+    const playlists: { details?: LevelDetails }[] = this.hls
+      ? (this.hls.levels as { details?: LevelDetails }[]).concat(
+          this.hls.allAudioTracks || [],
+        )
+      : [];
+    return playlists.some(
+      (playlist) =>
+        playlist.details?.encryptedFragments.some((frag) =>
+          hasStatus(frag.levelkeys?.[keyFormat]),
+        ) === true,
+    );
+  }
+
+  private getUnusableKeyError(levelKey: LevelKey): EMEKeyError | undefined {
     const status = this.getKeyStatus(levelKey);
-    if (status === 'internal-error') {
+    if (status) {
+      return isKeyStatusRejected(status)
+        ? getKeyStatusError(status, levelKey)
+        : undefined;
+    }
+    const request = this.getLicenseMissingKey(levelKey);
+    if (
+      request &&
+      self.performance.now() - request.licenseAppliedAt! >= KEY_STATUS_TIMEOUT
+    ) {
+      return new EMEKeyError(
+        {
+          type: ErrorTypes.KEY_SYSTEM_ERROR,
+          details: ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+          fatal: false,
+          decryptdata: levelKey,
+        },
+        'Key ID not in license',
+      );
+    }
+    return undefined;
+  }
+
+  private rejectUnusableKey(
+    frag: EncryptedFragment,
+  ): Promise<LevelKey> | undefined {
+    const levelKey = frag.decryptdata;
+    const error = this.getUnusableKeyError(levelKey);
+    if (error) {
       // Reject for the key-load caller to report error
-      const error = getKeyStatusError(status, levelKey);
       error.data.frag = frag;
       this.error(`${error.message} (${arrayToHex(levelKey.keyId || [])})`);
       return Promise.reject(error);
+    }
+  }
+
+  private checkLoadedKey(frag: EncryptedFragment): Promise<LevelKey> {
+    const levelKey = frag.decryptdata;
+    const request = this.getLicenseMissingKey(levelKey);
+    const wait = request
+      ? request.licenseAppliedAt! + KEY_STATUS_TIMEOUT - self.performance.now()
+      : 0;
+    const check = () => {
+      const rejection = this.rejectUnusableKey(frag);
+      if (rejection) {
+        return rejection;
+      }
+      if (levelKey.keyId) {
+        this.loadedKeyFrags[arrayToHex(levelKey.keyId)] = frag;
+      }
+      return levelKey;
+    };
+    if (wait > 0) {
+      return new Promise<void>((resolve) =>
+        self.setTimeout(resolve, wait),
+      ).then(() => {
+        this.throwIfDestroyed();
+        return check();
+      });
+    }
+    return Promise.resolve().then(check);
+  }
+
+  private reportUnusableLoadedKeys(keyStatuses: KeyStatuses) {
+    const { loadedKeyFrags } = this;
+    Object.keys(keyStatuses).forEach((keyId) => {
+      const frag = loadedKeyFrags[keyId] as EncryptedFragment | undefined;
+      if (!frag) {
+        return;
+      }
+      const status = this.getKeyStatus(frag.decryptdata);
+      if (status && isKeyStatusRejected(status)) {
+        delete loadedKeyFrags[keyId];
+        this.handleError(getKeyStatusError(status, frag.decryptdata), frag);
+      }
+    });
+  }
+
+  public loadKey(frag: EncryptedFragment): Promise<LevelKey> {
+    // Error immediately when encountering an unusable key ID again
+    const levelKey = frag.decryptdata;
+    const rejection = this.rejectUnusableKey(frag);
+    if (rejection) {
+      return rejection;
     }
 
     // track active playlist fragments
@@ -618,7 +755,9 @@ class EMEController extends Logger implements ComponentAPI {
     }
 
     // Get key-session context async
-    return this.updateUsablePromise(levelKey, 'playlist-key', frag);
+    return this.updateUsablePromise(levelKey, 'playlist-key', frag).then(() =>
+      this.checkLoadedKey(frag),
+    );
   }
 
   public renewKeySession(
@@ -1161,7 +1300,7 @@ class EMEController extends Logger implements ComponentAPI {
 
     const handleKeyStatus = (keyStatus: MediaKeyStatus) => {
       let keyError: EMEKeyError | Error | undefined;
-      if (keyStatus.startsWith('usable')) {
+      if (isKeyStatusUsable(keyStatus)) {
         requestEmitter.resolve();
       } else if (
         keyStatus === 'internal-error' ||
@@ -1203,6 +1342,8 @@ class EMEController extends Logger implements ComponentAPI {
       if (!keyIds.some((id) => keyStatuses[id] !== 'status-pending')) {
         return;
       }
+      requestEmitter.licenseAppliedAt ||= self.performance.now();
+      this.reportUnusableLoadedKeys(keyStatuses);
 
       const levelKeys = this.activeLevelKeys();
       // renew when a key status for a levelKey comes back expired
@@ -1220,16 +1361,25 @@ class EMEController extends Logger implements ComponentAPI {
         }
       }
 
+      if (requestEmitter.resolved) {
+        return;
+      }
+      // A license is usable when any of its keys are; each fragment key is checked in loadKey
+      if (keyIds.some((id) => isKeyStatusUsable(keyStatuses[id]))) {
+        requestEmitter.resolve();
+        return;
+      }
+
       let keyStatus = keyStatuses[keyId] as MediaKeyStatus | undefined;
       if (keyStatus) {
         // handle status of current key
         handleKeyStatus(keyStatus);
       } else {
         // Timeout key-status
-        const timeout = 1000;
+        const timeout = KEY_STATUS_TIMEOUT;
         context.keyStatusTimeouts ||= {};
         context.keyStatusTimeouts[keyId] ||= self.setTimeout(() => {
-          if (!context.mediaKeysSession as any) {
+          if ((!context.mediaKeysSession as any) || requestEmitter.resolved) {
             return;
           }
           // Find key status in another session if missing (PlayReady #7519 no key-status "single-key" setup with shared key)
@@ -1757,6 +1907,7 @@ class EMEController extends Logger implements ComponentAPI {
       this.keySystemAccessPromises = {};
     }
     this.activeKeys = {};
+    this.loadedKeyFrags = {};
     this.sessionSetupByUri = {};
     const mediaResolved = this.mediaResolved;
     if (mediaResolved) {
@@ -2000,6 +2151,18 @@ function getKeyStatus(
     }
   }
   return undefined;
+}
+
+function isKeyStatusUsable(keyStatus: MediaKeyStatus): boolean {
+  return keyStatus.startsWith('usable');
+}
+
+function isKeyStatusRejected(keyStatus: MediaKeyStatus): boolean {
+  return (
+    keyStatus === 'internal-error' ||
+    keyStatus === 'output-restricted' ||
+    keyStatus === 'output-downscaled'
+  );
 }
 
 function getKeyStatusError(

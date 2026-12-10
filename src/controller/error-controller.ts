@@ -233,6 +233,7 @@ export default class ErrorController
         return;
       case ErrorDetails.KEY_SYSTEM_SESSION_UPDATE_FAILED:
       case ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR:
+      case ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE:
       case ErrorDetails.KEY_SYSTEM_NO_SESSION:
         {
           data.errorAction = {
@@ -528,6 +529,12 @@ export default class ErrorController
         }
       }
     } else if (
+      errorAction.flags & ErrorActionFlags.MoveAllAlternatesMatchingHDCP &&
+      data.frag?.type === PlaylistLevelType.AUDIO
+    ) {
+      // An audio key restriction says nothing about the variant's video HDCP-LEVEL
+      errorAction.flags |= ErrorActionFlags.MoveAllAlternatesMatchingKey;
+    } else if (
       errorAction.flags & ErrorActionFlags.MoveAllAlternatesMatchingHDCP
     ) {
       const levelIndex = this.getVariantLevelIndex(data.frag);
@@ -559,8 +566,15 @@ export default class ErrorController
         // Penalize all levels with key
         const levels = this.hls.levels;
         const levelCountWithError = levels.length;
+        const levelsWithKey = levels.map((level) =>
+          this.variantHasKey(level, levelKey),
+        );
+        // Removing every level over an audio key would only cap video before failing
+        const audioKeyInAllLevels =
+          data.frag?.type === PlaylistLevelType.AUDIO &&
+          levelsWithKey.every((hasKey) => hasKey);
         for (let i = levelCountWithError; i--; ) {
-          if (this.variantHasKey(levels[i], levelKey)) {
+          if (levelsWithKey[i] && !audioKeyInAllLevels) {
             this.log(
               `Banned key found in level ${i} (${levels[i].bitrate}bps) or audio group "${levels[i].audioGroups?.join(',')}" (${data.frag?.type} fragment) ${arrayToHex(levelKey.keyId || [])}`,
             );

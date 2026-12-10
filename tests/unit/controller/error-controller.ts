@@ -3,9 +3,14 @@ import { fakeServer } from 'nise';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 import { multivariantPlaylistWithRedundantFallbacks } from './level-controller';
+import ErrorController from '../../../src/controller/error-controller';
 import { ErrorDetails, ErrorTypes } from '../../../src/errors';
 import { Events } from '../../../src/events';
 import Hls from '../../../src/hls';
+import { Fragment } from '../../../src/loader/fragment';
+import { LevelKey } from '../../../src/loader/level-key';
+import { PlaylistLevelType } from '../../../src/types/loader';
+import HlsMock from '../../mocks/hls.mock';
 import type {
   ErrorData,
   FragLoadedData,
@@ -1060,6 +1065,90 @@ segment.mp4
             'http://www.baz.com/video-segment.mp4',
           );
         });
+    });
+  });
+});
+
+describe('ErrorController key-system errors on audio fragments', function () {
+  let hls: HlsMock;
+  let levels: any[];
+
+  const audioKey = new LevelKey(
+    'SAMPLE-AES',
+    'data://audio-key',
+    'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
+  );
+  audioKey.keyId = new Uint8Array(16).fill(0x1a);
+  audioKey.pssh = new Uint8Array(16);
+
+  const getLevel = (audioGroup: string, hdcpLevel: string) => ({
+    attrs: { 'HDCP-LEVEL': hdcpLevel },
+    audioGroups: [audioGroup],
+    details: { hasKey: () => false },
+    fragmentError: 0,
+    loadError: 0,
+  });
+
+  const triggerAudioKeyError = (details: ErrorDetails) => {
+    const frag = new Fragment(PlaylistLevelType.AUDIO, '');
+    frag.levelkeys = { [audioKey.keyFormat]: audioKey };
+    frag.setKeyFormat(audioKey.keyFormat as any);
+    const data: any = {
+      type: ErrorTypes.KEY_SYSTEM_ERROR,
+      details,
+      fatal: false,
+      frag,
+      decryptdata: audioKey,
+      error: new Error(details),
+    };
+    hls.trigger(Events.ERROR, data);
+    return data;
+  };
+
+  beforeEach(function () {
+    hls = new HlsMock({});
+    levels = [];
+    hls.levelController = { levels };
+    hls.currentLevel = 1;
+    hls.maxHdcpLevel = null;
+    hls.removeLevel = sinon.spy((index: number) => levels.splice(index, 1));
+    hls.allAudioTracks = [
+      { groupId: 'aud', details: { hasKey: (key) => key === audioKey } },
+      { groupId: 'aud-alt', details: { hasKey: () => false } },
+    ];
+    const errorController = new ErrorController(hls as any);
+    hls.on(Events.ERROR, (errorController as any).onErrorOut, errorController);
+  });
+
+  [
+    ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+    ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+  ].forEach((details) => {
+    it(`is fatal without capping video when every variant uses the audio key (${details})`, function () {
+      levels.push(getLevel('aud', 'NONE'), getLevel('aud', 'TYPE-0'));
+      const data = triggerAudioKeyError(details);
+      expect(data.fatal).to.be.true;
+      expect(hls.removeLevel).to.not.have.been.called;
+      expect(hls.maxHdcpLevel).to.equal(null);
+      expect(levels).to.have.length(2);
+    });
+
+    it(`removes only variants with the audio key when another audio group exists (${details})`, function () {
+      const alternates = [
+        getLevel('aud-alt', 'NONE'),
+        getLevel('aud-alt', 'TYPE-0'),
+      ];
+      levels.push(
+        getLevel('aud', 'NONE'),
+        alternates[0],
+        getLevel('aud', 'TYPE-0'),
+        alternates[1],
+      );
+      hls.currentLevel = 2;
+      const data = triggerAudioKeyError(details);
+      expect(data.fatal).to.be.false;
+      expect(hls.maxHdcpLevel).to.equal(null);
+      expect(levels).to.deep.equal(alternates);
     });
   });
 });

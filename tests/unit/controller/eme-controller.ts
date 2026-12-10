@@ -1329,4 +1329,519 @@ describe('EMEController', function () {
       expect(keyIdsCleared).to.be.false;
     });
   });
+
+  describe('multi-key licenses', function () {
+    class MultiKeySessionMock extends MediaKeySessionMock {
+      generateRequest() {
+        this.emit('message', {
+          messageType: 'license-request',
+          message: new Uint8Array(0),
+        });
+        return Promise.resolve();
+      }
+
+      setKeyStatuses(statuses: [Uint8Array<ArrayBuffer>, MediaKeyStatus][]) {
+        this._keyStatuses.clear();
+        statuses.forEach(([keyId, status]) =>
+          this._keyStatuses.set(keyId, status),
+        );
+        this.emit('keystatuseschange', {});
+      }
+    }
+
+    const sharedUri = 'data:text/plain;base64,shared-pssh';
+    const KEY_STATUS_GRACE_MS = 1000;
+    const audioKid = new Uint8Array(16).fill(0x1a);
+    const sdKid = new Uint8Array(16).fill(0x2b);
+    const hdKid = new Uint8Array(16).fill(0x3c);
+    const unusedKid = new Uint8Array(16).fill(0x50);
+
+    let sessions: MultiKeySessionMock[];
+    let createSessionSpy: sinon.SinonSpy;
+    let licenseRequestCount: number;
+
+    const getKeyFrag = (
+      keyId: Uint8Array<ArrayBuffer>,
+      type: PlaylistLevelType = PlaylistLevelType.MAIN,
+      uri: string = sharedUri,
+    ) => {
+      const levelKey = getParsedLevelKey(uri, KeySystemFormats.WIDEVINE);
+      levelKey.keyId = keyId;
+      const frag = new Fragment(type, '');
+      frag.levelkeys = { [levelKey.keyFormat]: levelKey };
+      frag.setKeyFormat(KeySystemFormats.WIDEVINE);
+      return frag as EncryptedFragment;
+    };
+
+    const getErrorEvents = () =>
+      (emeController.hls.trigger as sinon.SinonSpy)
+        .getCalls()
+        .filter((call) => call.args[0] === Events.ERROR)
+        .map((call) => call.args[1]);
+
+    beforeEach(function () {
+      sessions = [];
+      licenseRequestCount = 0;
+      createSessionSpy = sinon.spy(() => {
+        const session = new MultiKeySessionMock();
+        sessions.push(session);
+        return session;
+      });
+      setupEach({
+        emeEnabled: true,
+        drmSystems: { 'com.widevine.alpha': { licenseUrl: 'http://noop' } },
+        requestMediaKeySystemAccessFunc: () =>
+          Promise.resolve({
+            keySystem: 'com.widevine.alpha',
+            createMediaKeys: () =>
+              Promise.resolve({
+                setServerCertificate: () => Promise.resolve(),
+                createSession: createSessionSpy,
+              }),
+          }),
+      });
+      sinonFakeXMLHttpRequestStatic.onCreate = (
+        xhr: sinon.SinonFakeXMLHttpRequest,
+      ) => {
+        licenseRequestCount++;
+        self.setTimeout(() => {
+          (xhr as any).response = new Uint8Array();
+          xhr.respond(200, {}, '');
+        }, 0);
+      };
+      emeController.onMediaAttached(Events.MEDIA_ATTACHED, {
+        media: media as any as HTMLMediaElement,
+      });
+    });
+
+    it('resolves every key from one license request when all keys are usable', function () {
+      const audioFrag = getKeyFrag(audioKid, PlaylistLevelType.AUDIO);
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const loads = [audioFrag, sdFrag, hdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      return drain()
+        .then(() => {
+          expect(createSessionSpy).callCount(1);
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+            [hdKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then((levelKeys) => {
+          expect(levelKeys).to.deep.equal([
+            audioFrag.decryptdata,
+            sdFrag.decryptdata,
+            hdFrag.decryptdata,
+          ]);
+          expect(createSessionSpy).callCount(1);
+          expect(licenseRequestCount).to.equal(1);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('rejects only the restricted key with a non-fatal error carrying the fragment', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const sdLoad = emeController.loadKey(sdFrag);
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => error,
+      );
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+            [hdKid, 'output-restricted'],
+          ]);
+          return Promise.all([sdLoad, hdLoad]);
+        })
+        .then(([sdKey, hdError]) => {
+          expect(sdKey).to.equal(sdFrag.decryptdata);
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(hdError.data.decryptdata).to.equal(hdFrag.decryptdata);
+          expect(getErrorEvents()).to.be.empty;
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+          return emeController.loadKey(getKeyFrag(sdKid));
+        });
+    });
+
+    it('rejects an internal-error key without failing the license or reporting unused keys', function () {
+      const audioFrag = getKeyFrag(audioKid, PlaylistLevelType.AUDIO);
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const loads = [audioFrag, sdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+            [hdKid, 'internal-error'],
+            [unusedKid, 'internal-error'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then(() =>
+          emeController.loadKey(hdFrag).then(
+            () => expect.fail('HD key should be rejected'),
+            (error) => error,
+          ),
+        )
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(getErrorEvents()).to.be.empty;
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+        });
+    });
+
+    it('rejects a key missing from an applied license with a non-fatal error', function () {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const sdLoad = emeController.loadKey(sdFrag);
+      let hdSettled = false;
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => {
+          hdSettled = true;
+          return error;
+        },
+      );
+      return clock
+        .tickAsync(0)
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+          ]);
+          return sdLoad;
+        })
+        .then(() => clock.tickAsync(999))
+        .then(() => {
+          expect(hdSettled).to.be.false;
+          return clock.tickAsync(1);
+        })
+        .then(() => hdLoad)
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(createSessionSpy).callCount(1);
+          expect(licenseRequestCount).to.equal(1);
+          const nextHdFrag = getKeyFrag(hdKid);
+          return emeController.loadKey(nextHdFrag).then(
+            () => expect.fail('HD key should be rejected'),
+            (error) => {
+              expect(error.data.details).to.equal(
+                ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+              );
+              expect(error.data.frag).to.equal(nextHdFrag);
+            },
+          );
+        })
+        .then(() => {
+          expect(getErrorEvents()).to.be.empty;
+        })
+        .finally(() => clock.restore());
+    });
+
+    it('rejects a missing originating key when the license reports another playlist key ID', function () {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      });
+      emeController.hls.levelController.levels[0].details = {
+        encryptedFragments: [getKeyFrag(sdKid)],
+      };
+      const hdFrag = getKeyFrag(hdKid);
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => error,
+      );
+      return clock
+        .tickAsync(0)
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+          ]);
+          return clock.tickAsync(KEY_STATUS_GRACE_MS);
+        })
+        .then(() => hdLoad)
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(getErrorEvents()).to.be.empty;
+        })
+        .finally(() => clock.restore());
+    });
+
+    it('does not reject a key when the license reports no playlist key IDs', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const sdLoad = emeController.loadKey(sdFrag);
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([[unusedKid, 'usable']]);
+          return sdLoad;
+        })
+        .then((sdKey) => {
+          expect(sdKey).to.equal(sdFrag.decryptdata);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('resolves a license request when the originating key is restricted and another key is usable', function () {
+      const hdFrag = getKeyFrag(hdKid);
+      const sdFrag = getKeyFrag(sdKid);
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => error,
+      );
+      const sdLoad = emeController.loadKey(sdFrag);
+      return drain()
+        .then(() => {
+          expect(sessions[0]).to.exist;
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'output-restricted'],
+          ]);
+          return Promise.all([hdLoad, sdLoad]);
+        })
+        .then(([hdError, sdKey]) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(sdKey).to.equal(sdFrag.decryptdata);
+          expect(createSessionSpy).callCount(1);
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('resolves a license request when the originating key has an internal-error and another key is usable', function () {
+      const hdFrag = getKeyFrag(hdKid);
+      const sdFrag = getKeyFrag(sdKid);
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => error,
+      );
+      const sdLoad = emeController.loadKey(sdFrag);
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'internal-error'],
+          ]);
+          return Promise.all([hdLoad, sdLoad]);
+        })
+        .then(([hdError, sdKey]) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(sdKey).to.equal(sdFrag.decryptdata);
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('rejects a key with its own URI from the statuses of licenses for other URIs', function () {
+      const audioFrag = getKeyFrag(
+        audioKid,
+        PlaylistLevelType.AUDIO,
+        'data://audio-uri',
+      );
+      const sdFrag = getKeyFrag(sdKid, PlaylistLevelType.MAIN, 'data://sd-uri');
+      const hdFrag = getKeyFrag(hdKid, PlaylistLevelType.MAIN, 'data://hd-uri');
+      const loads = [audioFrag, sdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      const licenseStatuses: [Uint8Array<ArrayBuffer>, MediaKeyStatus][] = [
+        [audioKid, 'usable'],
+        [sdKid, 'usable'],
+        [hdKid, 'internal-error'],
+        [unusedKid, 'internal-error'],
+      ];
+      return drain()
+        .then(() => {
+          expect(createSessionSpy).callCount(2);
+          sessions[0].setKeyStatuses(licenseStatuses);
+          sessions[1].setKeyStatuses(licenseStatuses);
+          return Promise.all(loads);
+        })
+        .then(() =>
+          emeController.loadKey(hdFrag).then(
+            () => expect.fail('HD key should be rejected'),
+            (error) => error,
+          ),
+        )
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(hdError.data.frag).to.equal(hdFrag);
+          expect(createSessionSpy).callCount(2);
+          expect(licenseRequestCount).to.equal(2);
+          expect(getErrorEvents()).to.be.empty;
+        });
+    });
+
+    it('fails the license request when no key is usable', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const sdLoad = emeController.loadKey(sdFrag).then(
+        () => expect.fail('SD key should be rejected'),
+        (error) => error,
+      );
+      return drain()
+        .then(() => drain())
+        .then(() => {
+          expect(licenseRequestCount).to.equal(1);
+          sessions[0].setKeyStatuses([
+            [sdKid, 'output-restricted'],
+            [hdKid, 'output-restricted'],
+          ]);
+          return sdLoad;
+        })
+        .then((sdError) => {
+          expect(sdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+          );
+          expect(emeController.mediaKeySessions.length).to.equal(0);
+        });
+    });
+
+    it('reports a non-fatal error for a loaded key that becomes restricted', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const loads = [sdFrag, hdFrag].map((frag) => emeController.loadKey(frag));
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+            [hdKid, 'usable'],
+            [unusedKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then(() => {
+          expect(getErrorEvents()).to.be.empty;
+          const restricted: [Uint8Array<ArrayBuffer>, MediaKeyStatus][] = [
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+            [hdKid, 'output-restricted'],
+            [unusedKid, 'output-restricted'],
+          ];
+          sessions[0].setKeyStatuses(restricted);
+          sessions[0].setKeyStatuses(restricted);
+          const errors = getErrorEvents();
+          expect(errors).to.have.length(1);
+          expect(errors[0].details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+          );
+          expect(errors[0].fatal).to.be.false;
+          expect(errors[0].frag).to.equal(hdFrag);
+          expect(errors[0].decryptdata).to.equal(hdFrag.decryptdata);
+          return emeController.loadKey(getKeyFrag(sdKid));
+        });
+    });
+
+    it('reports a loaded key once when every session holding it becomes restricted', function () {
+      const audioFrag = getKeyFrag(
+        audioKid,
+        PlaylistLevelType.AUDIO,
+        'data://audio-uri',
+      );
+      const hdFrag = getKeyFrag(hdKid, PlaylistLevelType.MAIN, 'data://hd-uri');
+      const loads = [audioFrag, hdFrag].map((frag) =>
+        emeController.loadKey(frag),
+      );
+      const usable: [Uint8Array<ArrayBuffer>, MediaKeyStatus][] = [
+        [audioKid, 'usable'],
+        [hdKid, 'usable'],
+      ];
+      const restricted: [Uint8Array<ArrayBuffer>, MediaKeyStatus][] = [
+        [audioKid, 'usable'],
+        [hdKid, 'output-restricted'],
+      ];
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses(usable);
+          sessions[1].setKeyStatuses(usable);
+          return Promise.all(loads);
+        })
+        .then(() => {
+          sessions[0].setKeyStatuses(restricted);
+          expect(getErrorEvents()).to.be.empty;
+          sessions[1].setKeyStatuses(restricted);
+          const errors = getErrorEvents();
+          expect(errors).to.have.length(1);
+          expect(errors[0].details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED,
+          );
+          expect(errors[0].frag).to.equal(hdFrag);
+        });
+    });
+
+    it('rejects a downscaled key at load and when a loaded key becomes downscaled', function () {
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const loads = [sdFrag, hdFrag].map((frag) => emeController.loadKey(frag));
+      return drain()
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'usable'],
+          ]);
+          return Promise.all(loads);
+        })
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [sdKid, 'usable'],
+            [hdKid, 'output-downscaled'],
+          ]);
+          const errors = getErrorEvents();
+          expect(errors).to.have.length(1);
+          expect(errors[0].details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(errors[0].fatal).to.be.false;
+          expect(errors[0].frag).to.equal(hdFrag);
+          return emeController.loadKey(getKeyFrag(hdKid)).then(
+            () => expect.fail('HD key should be rejected'),
+            (error) => error,
+          );
+        })
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_STATUS_INTERNAL_ERROR,
+          );
+          expect(hdError.data.fatal).to.be.false;
+          expect(emeController.mediaKeySessions.length).to.equal(1);
+        });
+    });
+  });
 });

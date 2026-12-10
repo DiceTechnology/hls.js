@@ -1701,4 +1701,35 @@ describe('BaseStreamController', function () {
       );
     });
   });
+
+  describe('clear fragment loading while media-keys are acquired', function () {
+    it('loads a clear fragment progressively once loadClear resolves', function () {
+      const controller = baseStreamController as any;
+      const details = new LevelDetails('');
+      const frag = new Fragment(
+        PlaylistLevelType.MAIN,
+        'http://www.example.com/',
+      ) as MediaFragment;
+      frag.relurl = '0.m4s';
+      frag.sn = 0;
+      frag.duration = 5;
+      details.fragments.push(frag);
+      const level = { details } as any;
+      controller.levels = [level];
+      controller.config.progressive = true;
+      const loadClearStub = sinon
+        .stub(controller.keyLoader, 'loadClear')
+        .returns(Promise.resolve());
+      const loaded = { frag, part: null, payload: new ArrayBuffer(0) };
+      const loadStub = sinon
+        .stub(controller.fragmentLoader, 'load')
+        .resolves(loaded);
+
+      return controller._doFragLoad(frag, level).then((data) => {
+        expect(loadClearStub).to.have.been.calledOnce;
+        expect(loadStub).to.have.been.calledOnce;
+        expect(data).to.equal(loaded);
+      });
+    });
+  });
 });

@@ -79,6 +79,7 @@ class LicenseAndKeysRequestEmitter {
   requestErrors: { status: number; message: string }[] = [];
   licenseXhr?: XMLHttpRequest;
   licenseAppliedAt?: number;
+  keyId?: string;
   onmessage?: (this: MediaKeySession, ev: MediaKeyMessageEvent) => any;
   onkeystatuseschange?: (this: MediaKeySession, ev: Event) => any;
 
@@ -722,6 +723,36 @@ class EMEController extends Logger implements ComponentAPI {
     });
   }
 
+  // Stop waiting for a license once another session's license has made its key usable
+  private resolveRequestsForUsableKeys(context: MediaKeySessionContext) {
+    const { mediaKeySessions } = this;
+    const { keyStatuses } = context;
+    for (let i = 0; i < mediaKeySessions.length; i++) {
+      if (mediaKeySessions[i] === context) {
+        continue;
+      }
+      const { keyRequests } = mediaKeySessions[i];
+      Object.keys(keyRequests).forEach((uri) => {
+        const request = keyRequests[uri] as
+          | LicenseAndKeysRequestEmitter
+          | undefined;
+        const status = request?.keyId ? keyStatuses[request.keyId] : undefined;
+        if (
+          request &&
+          !request.resolved &&
+          !request.errored &&
+          status &&
+          isKeyStatusUsable(status)
+        ) {
+          this.log(
+            `Key ${request.keyId} is usable in another key-session (URI: ${uri})`,
+          );
+          request.resolve();
+        }
+      });
+    }
+  }
+
   public loadKey(frag: EncryptedFragment): Promise<LevelKey> {
     // Error immediately when encountering an unusable key ID again
     const levelKey = frag.decryptdata;
@@ -1297,6 +1328,7 @@ class EMEController extends Logger implements ComponentAPI {
       keyUri
     ] as LicenseAndKeysRequestEmitter;
     const keyId = arrayToHex(levelKey.keyId || []);
+    requestEmitter.keyId = keyId;
 
     const handleKeyStatus = (keyStatus: MediaKeyStatus) => {
       let keyError: EMEKeyError | Error | undefined;
@@ -1344,6 +1376,7 @@ class EMEController extends Logger implements ComponentAPI {
       }
       requestEmitter.licenseAppliedAt ||= self.performance.now();
       this.reportUnusableLoadedKeys(keyStatuses);
+      this.resolveRequestsForUsableKeys(context);
 
       const levelKeys = this.activeLevelKeys();
       // renew when a key status for a levelKey comes back expired
@@ -1442,6 +1475,11 @@ class EMEController extends Logger implements ComponentAPI {
       .then(() => keyUsablePromise)
       .catch((error) => {
         this.log(`mediaKeysSession.generateRequest failed: ${error}`);
+        if (requestEmitter.resolved) {
+          // eslint-disable-next-line @typescript-eslint/no-floating-promises
+          this.removeSession(context);
+          return context;
+        }
         const errorDetails = error.data?.details;
         if (
           (errorDetails === ErrorDetails.KEY_SYSTEM_STATUS_OUTPUT_RESTRICTED ||

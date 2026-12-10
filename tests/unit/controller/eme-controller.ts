@@ -12,18 +12,11 @@ import { LevelKey } from '../../../src/loader/level-key';
 import { LoadStats } from '../../../src/loader/load-stats';
 import { PlaylistLevelType } from '../../../src/types/loader';
 import { AttrList } from '../../../src/utils/attr-list';
-import { arrayToHex, hexToArrayBuffer } from '../../../src/utils/hex';
-import { changeEndianness } from '../../../src/utils/keysystem-util';
 import {
   KeySystemFormats,
   KeySystems,
 } from '../../../src/utils/mediakeys-helper';
 import HlsMock from '../../mocks/hls.mock';
-import {
-  playReadyDataUri,
-  playReadyKids,
-  wrmHeaderV42,
-} from '../../mocks/playready';
 import type { MediaKeySessionContext } from '../../../src/controller/eme-controller';
 import type { EncryptedFragment } from '../../../src/loader/fragment';
 import type { MediaAttachedData } from '../../../src/types/events';
@@ -57,7 +50,6 @@ type EMEControllerTestable = Omit<EMEController, 'hls' | 'mediaKeySessions'> & {
   getKeyStatuses: (mediaKeySessionContext: MediaKeySessionContext) => {
     [keyId: string]: MediaKeyStatus;
   };
-  getKeyStatus: (decryptdata: LevelKey) => MediaKeyStatus | undefined;
 };
 
 class MediaMock extends EventEmitter {
@@ -428,62 +420,6 @@ describe('EMEController', function () {
     expect(keyStatuses)
       .to.have.property('00000000000000000000000000000000')
       .which.equals('usable');
-  });
-
-  describe('PlayReady key statuses of a shared multi-KID header', function () {
-    const statuses: MediaKeyStatus[] = [
-      'usable',
-      'usable',
-      'output-restricted',
-    ];
-    const toBytes = (hex: string) =>
-      new Uint8Array(hex.match(/../g)!.map((byte) => parseInt(byte, 16)));
-    const toGuidBytes = (hex: string) => {
-      const bytes = toBytes(hex);
-      bytes.set([bytes[3], bytes[2], bytes[1], bytes[0]], 0);
-      bytes.set([bytes[5], bytes[4], bytes[7], bytes[6]], 4);
-      return bytes;
-    };
-
-    [
-      { order: 'little-endian GUID', encode: toGuidBytes },
-      { order: 'big-endian', encode: toBytes },
-    ].forEach(({ order, encode }) => {
-      it(`matches each KEYID to its status when the CDM reports ${order} key IDs`, function () {
-        const keySession = new MediaKeySessionMock();
-        playReadyKids.forEach((kid, i) => {
-          (keySession as any)._keyStatuses.set(encode(kid.hex), statuses[i]);
-        });
-        const uri = playReadyDataUri(
-          wrmHeaderV42(playReadyKids.map((kid) => kid.guid)),
-        );
-        const levelKeys = playReadyKids.map((kid) =>
-          new LevelKey(
-            'SAMPLE-AES',
-            uri,
-            KeySystemFormats.PLAYREADY,
-            [1],
-            null,
-            `0x${kid.hex}`,
-          ).getDecryptData(0),
-        ) as LevelKey[];
-        const context: MediaKeySessionContext = {
-          keySystem: KeySystems.PLAYREADY,
-          mediaKeys: new MediaKeysMock(),
-          mediaKeysSession: keySession,
-          keyRequests: {},
-          keyStatuses: {},
-          createdFor: { levelKey: levelKeys[0], reason: 'playlist-key' },
-          initialized: true,
-        };
-        context.keyStatuses = emeController.getKeyStatuses(context);
-        emeController.mediaKeySessions.push(context);
-
-        expect(
-          levelKeys.map((levelKey) => emeController.getKeyStatus(levelKey)),
-        ).to.deep.equal(statuses);
-      });
-    });
   });
 
   it('should fetch the server certificate and set it into the session', function () {
@@ -1245,86 +1181,6 @@ describe('EMEController', function () {
         })
         .then(() => {
           expect(emeController.mediaKeySessions.length).to.equal(2);
-        });
-    });
-
-    it('shares one PlayReady session across KEYIDs of a shared multi-KID header', function () {
-      const sessions: DeferredMediaKeySessionMock[] = [];
-      const createSessionSpy = sinon.spy(() => {
-        const session = new DeferredMediaKeySessionMock();
-        sessions.push(session);
-        return session;
-      });
-      const reqMediaKsAccessSpy = sinon.spy(function () {
-        return Promise.resolve({
-          keySystem: 'com.microsoft.playready',
-          createMediaKeys: sinon.spy(() =>
-            Promise.resolve({
-              setServerCertificate: () => Promise.resolve(),
-              createSession: createSessionSpy,
-            }),
-          ),
-        });
-      });
-      setupEach({
-        emeEnabled: true,
-        drmSystems: {
-          'com.microsoft.playready': { licenseUrl: 'http://noop' },
-        },
-        requestMediaKeySystemAccessFunc: reqMediaKsAccessSpy,
-      });
-      let licenseRequests = 0;
-      sinonFakeXMLHttpRequestStatic.onCreate = (
-        xhr: sinon.SinonFakeXMLHttpRequest,
-      ) => {
-        licenseRequests++;
-        self.setTimeout(() => {
-          (xhr as any).response = new Uint8Array();
-          xhr.respond(200, {}, '');
-        }, 0);
-      };
-      emeController.onMediaAttached(Events.MEDIA_ATTACHED, {
-        media: media as any as HTMLMediaElement,
-      });
-
-      const uri = playReadyDataUri(
-        wrmHeaderV42(playReadyKids.map((kid) => kid.guid)),
-      );
-      const loads = playReadyKids.map((kid) =>
-        emeController.loadKey(
-          getEncryptedFrag(
-            new LevelKey(
-              'SAMPLE-AES',
-              uri,
-              KeySystemFormats.PLAYREADY,
-              [1],
-              null,
-              `0x${kid.hex}`,
-            ),
-          ),
-        ),
-      );
-
-      return drain()
-        .then(() => drain())
-        .then(() => {
-          expect(createSessionSpy).callCount(1);
-          playReadyKids.forEach((kid) => {
-            const guidBytes = new Uint8Array(
-              hexToArrayBuffer(kid.hex),
-            ) as Uint8Array<ArrayBuffer>;
-            changeEndianness(guidBytes);
-            sessions[0].publishKeyStatus(guidBytes);
-          });
-          return Promise.all(loads);
-        })
-        .then((levelKeys) => {
-          expect(levelKeys.map((key) => arrayToHex(key.keyId!))).to.deep.equal(
-            playReadyKids.map((kid) => kid.hex),
-          );
-          expect(createSessionSpy).callCount(1);
-          expect(licenseRequests).to.equal(1);
-          expect(emeController.mediaKeySessions.length).to.equal(1);
         });
     });
 

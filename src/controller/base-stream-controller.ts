@@ -830,13 +830,28 @@ export default class BaseStreamController
     ) {
       const initPromise =
         initSegment.encrypted && !initSegment.decryptdata?.key
-          ? this.keyLoader
-              .load(initSegment)
-              .then(() => this._loadInitSegment(initSegment))
+          ? this.keyLoader.load(initSegment).then(() => {
+              if (this.fragContextChanged(mediaFrag)) {
+                throw new LoadError({
+                  type: ErrorTypes.NETWORK_ERROR,
+                  details: ErrorDetails.INTERNAL_ABORTED,
+                  error: new Error('init load aborted, context changed'),
+                  fatal: false,
+                  frag: initSegment,
+                  networkDetails: null,
+                });
+              }
+              return this._loadInitSegment(initSegment);
+            })
           : this._loadInitSegment(initSegment);
 
       return initPromise.catch((reason: LoadError | Error) => {
-        if (this.state === State.STOPPED || this.state === State.ERROR) {
+        // Leave the loaders alone when another fragment has replaced this one
+        if (
+          this.state === State.STOPPED ||
+          this.state === State.ERROR ||
+          this.fragContextChanged(mediaFrag)
+        ) {
           throw reason;
         }
         if ('data' in reason) {

@@ -1079,6 +1079,7 @@ describe('BaseStreamController', function () {
 
     it('loadInitSegmentIfNeeded loads the init fragment key before fetching init data', function () {
       const { mediaFrag, initSegment } = createMediaFragWithInitSegment(true);
+      baseStreamController.fragCurrent = mediaFrag;
       const callOrder: string[] = [];
 
       const keyLoadStub = sinon
@@ -1115,6 +1116,7 @@ describe('BaseStreamController', function () {
     it('loadInitSegmentIfNeeded handles init segment load errors', function () {
       const { mediaFrag, initSegment } = createMediaFragWithInitSegment(false);
       baseStreamController.state = State.FRAG_LOADING;
+      baseStreamController.fragCurrent = mediaFrag;
       const loadError = new LoadError({
         type: ErrorTypes.NETWORK_ERROR,
         details: ErrorDetails.FRAG_LOAD_ERROR,
@@ -1171,6 +1173,114 @@ describe('BaseStreamController', function () {
           handleFragLoadErrorSpy.restore();
           resetFragmentLoadingStub.restore();
           triggerSpy.restore();
+        });
+    });
+
+    it('loadInitSegmentIfNeeded skips the init load when another fragment replaced it during the key load', function () {
+      const { mediaFrag, initSegment } = createMediaFragWithInitSegment(true);
+      const nextFrag = new Fragment(
+        PlaylistLevelType.MAIN,
+        'next.ts',
+      ) as MediaFragment;
+      nextFrag.sn = 5;
+      baseStreamController.state = State.FRAG_LOADING;
+      baseStreamController.fragCurrent = mediaFrag;
+      let resolveKey: (value: any) => void = () => {};
+      const keyLoadStub = sinon
+        .stub((baseStreamController as any).keyLoader, 'load')
+        .returns(
+          new Promise((resolve) => {
+            resolveKey = resolve;
+          }),
+        );
+      const loadInitStub = sinon
+        .stub(baseStreamController as any, '_loadInitSegment')
+        .resolves();
+      const abortStub = sinon.stub(
+        (baseStreamController as any).fragmentLoader,
+        'abort',
+      );
+
+      const result = (baseStreamController as any).loadInitSegmentIfNeeded(
+        mediaFrag,
+      );
+      baseStreamController.fragCurrent = nextFrag;
+      resolveKey({ frag: initSegment, keyInfo: {} });
+
+      return result
+        .then(
+          () => {
+            throw new Error('Expected init segment load to reject');
+          },
+          (error) => {
+            expect(error.data.details).to.equal(ErrorDetails.INTERNAL_ABORTED);
+            expect(loadInitStub).to.not.have.been.called;
+            expect(abortStub).to.not.have.been.called;
+            expect(baseStreamController.state).to.equal(State.FRAG_LOADING);
+          },
+        )
+        .finally(() => {
+          keyLoadStub.restore();
+          loadInitStub.restore();
+          abortStub.restore();
+        });
+    });
+
+    it('loadInitSegmentIfNeeded does not abort the current fragment when a replaced init load fails', function () {
+      const { mediaFrag, initSegment } = createMediaFragWithInitSegment(false);
+      const nextFrag = new Fragment(
+        PlaylistLevelType.MAIN,
+        'next.ts',
+      ) as MediaFragment;
+      nextFrag.sn = 5;
+      baseStreamController.state = State.FRAG_LOADING;
+      baseStreamController.fragCurrent = mediaFrag;
+      const loadError = new LoadError({
+        type: ErrorTypes.NETWORK_ERROR,
+        details: ErrorDetails.INTERNAL_ABORTED,
+        fatal: false,
+        error: new Error('init load aborted'),
+        frag: initSegment,
+        networkDetails: null,
+      });
+      let rejectInit: (reason: any) => void = () => {};
+      const loadInitStub = sinon
+        .stub(baseStreamController as any, '_loadInitSegment')
+        .returns(
+          new Promise((resolve, reject) => {
+            rejectInit = reject;
+          }),
+        );
+      const abortStub = sinon.stub(
+        (baseStreamController as any).fragmentLoader,
+        'abort',
+      );
+      const handleFragLoadErrorSpy = sinon.spy(
+        baseStreamController as any,
+        'handleFragLoadError',
+      );
+
+      const result = (baseStreamController as any).loadInitSegmentIfNeeded(
+        mediaFrag,
+      );
+      baseStreamController.fragCurrent = nextFrag;
+      rejectInit(loadError);
+
+      return result
+        .then(
+          () => {
+            throw new Error('Expected init segment load to reject');
+          },
+          (error) => {
+            expect(error).to.equal(loadError);
+            expect(abortStub).to.not.have.been.called;
+            expect(handleFragLoadErrorSpy).to.not.have.been.called;
+          },
+        )
+        .finally(() => {
+          loadInitStub.restore();
+          abortStub.restore();
+          handleFragLoadErrorSpy.restore();
         });
     });
 

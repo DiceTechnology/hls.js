@@ -1931,6 +1931,45 @@ describe('EMEController', function () {
         .finally(() => clock.restore());
     });
 
+    it('rejects a missing key when the key-status timer fires before the deadline', function () {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      let now = 100;
+      const nowStub = sinon.stub(self.performance, 'now').callsFake(() => now);
+      const sdFrag = getKeyFrag(sdKid);
+      const hdFrag = getKeyFrag(hdKid);
+      const sdLoad = emeController.loadKey(sdFrag);
+      const hdLoad = emeController.loadKey(hdFrag).then(
+        () => expect.fail('HD key should be rejected'),
+        (error) => error,
+      );
+      return clock
+        .tickAsync(0)
+        .then(() => {
+          sessions[0].setKeyStatuses([
+            [audioKid, 'usable'],
+            [sdKid, 'usable'],
+          ]);
+          return sdLoad;
+        })
+        .then(() => {
+          now += KEY_STATUS_GRACE_MS - 0.5;
+          return clock.tickAsync(KEY_STATUS_GRACE_MS);
+        })
+        .then(() => hdLoad)
+        .then((hdError) => {
+          expect(hdError.data.details).to.equal(
+            ErrorDetails.KEY_SYSTEM_KEY_NOT_IN_LICENSE,
+          );
+          expect(hdError.data.frag).to.equal(hdFrag);
+        })
+        .finally(() => {
+          nowStub.restore();
+          clock.restore();
+        });
+    });
+
     it('rejects a missing originating key when the license reports another playlist key ID', function () {
       const clock = sinon.useFakeTimers({
         toFake: ['setTimeout', 'clearTimeout', 'performance'],

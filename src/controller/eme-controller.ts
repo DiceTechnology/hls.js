@@ -656,7 +656,10 @@ class EMEController extends Logger implements ComponentAPI {
     );
   }
 
-  private getUnusableKeyError(levelKey: LevelKey): EMEKeyError | undefined {
+  private getUnusableKeyError(
+    levelKey: LevelKey,
+    keyStatusTimedOut = false,
+  ): EMEKeyError | undefined {
     const status = this.getKeyStatus(levelKey);
     if (status) {
       return isKeyStatusRejected(status)
@@ -666,7 +669,9 @@ class EMEController extends Logger implements ComponentAPI {
     const request = this.getLicenseMissingKey(levelKey);
     if (
       request &&
-      self.performance.now() - request.licenseAppliedAt! >= KEY_STATUS_TIMEOUT
+      (keyStatusTimedOut ||
+        self.performance.now() - request.licenseAppliedAt! >=
+          KEY_STATUS_TIMEOUT)
     ) {
       return new EMEKeyError(
         {
@@ -683,9 +688,10 @@ class EMEController extends Logger implements ComponentAPI {
 
   private rejectUnusableKey(
     frag: EncryptedFragment,
+    keyStatusTimedOut = false,
   ): Promise<LevelKey> | undefined {
     const levelKey = frag.decryptdata;
-    const error = this.getUnusableKeyError(levelKey);
+    const error = this.getUnusableKeyError(levelKey, keyStatusTimedOut);
     if (error) {
       // Reject for the key-load caller to report error
       error.data.frag = frag;
@@ -700,8 +706,9 @@ class EMEController extends Logger implements ComponentAPI {
     const wait = request
       ? request.licenseAppliedAt! + KEY_STATUS_TIMEOUT - self.performance.now()
       : 0;
-    const check = () => {
-      const rejection = this.rejectUnusableKey(frag);
+    // setTimeout truncates the delay to whole milliseconds, so the timer can fire before the deadline
+    const check = (keyStatusTimedOut: boolean) => {
+      const rejection = this.rejectUnusableKey(frag, keyStatusTimedOut);
       if (rejection) {
         return rejection;
       }
@@ -715,10 +722,10 @@ class EMEController extends Logger implements ComponentAPI {
         self.setTimeout(resolve, wait),
       ).then(() => {
         this.throwIfDestroyed();
-        return check();
+        return check(true);
       });
     }
-    return Promise.resolve().then(check);
+    return Promise.resolve().then(() => check(false));
   }
 
   private reportUnusableLoadedKeys(keyStatuses: KeyStatuses) {

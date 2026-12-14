@@ -479,6 +479,7 @@ describe('GapController', function () {
       wallClock.tick(TIMER_STEP_MS);
 
       mockMedia.currentTime = 0;
+      mockMedia.readyState = 1;
 
       isStalling = true;
 
@@ -499,11 +500,36 @@ describe('GapController', function () {
 
     it('should skip any initial gap when not having played yet on second poll', function () {
       mockMedia.currentTime = 0;
+      mockMedia.readyState = 1;
       mockTimeRangesData = [[0.9, 10]];
       gapController.poll(0, mockMedia.currentTime);
       gapController.poll(0, mockMedia.currentTime);
       expect(mockMedia.currentTime).to.equal(
         0.9 + config.skipBufferHolePadding,
+      );
+    });
+
+    it('should not skip an initial gap while readyState is HAVE_FUTURE_DATA or higher', function () {
+      mockMedia.currentTime = 0;
+      mockMedia.readyState = 4;
+      mockTimeRangesData = [[0.021, 10]];
+      gapController.poll(0, mockMedia.currentTime);
+      wallClock.tick(config.detectStallWithCurrentTimeMs - 1);
+      gapController.poll(0, mockMedia.currentTime);
+      expect(mockMedia.currentTime).to.equal(0);
+      expect(gapController.moved).to.equal(false);
+      expect(triggerSpy).to.not.have.been.calledWith(Events.ERROR);
+    });
+
+    it('should skip an initial gap with readyState HAVE_FUTURE_DATA or higher once stalled for detectStallWithCurrentTimeMs', function () {
+      mockMedia.currentTime = 0;
+      mockMedia.readyState = 4;
+      mockTimeRangesData = [[0.021, 10]];
+      gapController.poll(0, mockMedia.currentTime);
+      wallClock.tick(config.detectStallWithCurrentTimeMs);
+      gapController.poll(0, mockMedia.currentTime);
+      expect(mockMedia.currentTime).to.equal(
+        0.021 + config.skipBufferHolePadding,
       );
     });
   });

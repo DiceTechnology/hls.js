@@ -294,7 +294,12 @@ export default class GapController extends TaskLoop {
         : MAX_START_GAP_JUMP;
       const appended = appendedFragAtPosition(currentTime, fragmentTracker);
       if (startJump > 0 && (startJump <= maxStartGapJump || appended)) {
-        if (!media.paused) {
+        // Seeking while the media element reports it can play through the gap delays start or fails on slow pipelines (Tizen)
+        const canPlay =
+          media.readyState >= 3 &&
+          self.performance.now() - this.stalled <
+            config.detectStallWithCurrentTimeMs;
+        if (!media.paused && !canPlay) {
           this._trySkipBufferHole(appended);
         }
         return;

@@ -650,6 +650,155 @@ describe('AudioStreamController', function () {
     });
   });
 
+  describe('live start in a cc without initPTS', function () {
+    let loadFragmentSpy: sinon.SinonStub;
+
+    const createFragment = (
+      type: PlaylistLevelType,
+      sn: number,
+      cc: number,
+      start: number,
+    ) => {
+      const frag = new Fragment(type, '') as MediaFragment;
+      frag.sn = sn;
+      frag.cc = cc;
+      frag.start = start;
+      frag.duration = 6;
+      frag.level = 0;
+      return frag;
+    };
+
+    const mainFrag = () =>
+      createFragment(PlaylistLevelType.MAIN, 35, 3, 202.04);
+
+    beforeEach(function () {
+      const details = cloneLevelDetails({
+        url: 'data://',
+        live: true,
+        PTSKnown: true,
+        startCC: 2,
+        endCC: 3,
+        fragments: [
+          createFragment(PlaylistLevelType.AUDIO, 34, 2, 196.04),
+          createFragment(PlaylistLevelType.AUDIO, 35, 3, 202.04),
+        ],
+      });
+      tracks[0].details = details;
+      hls.config.startFragPrefetch = true;
+      const controller = audioStreamController as any;
+      controller.levels = tracks;
+      controller.trackId = 0;
+      controller.levelLastLoaded = tracks[0];
+      controller.startFragRequested = false;
+      controller.startPosition = controller.nextLoadPosition = 202.02;
+      controller.waitingData = null;
+      sandbox.stub(controller, 'getFwdBufferInfo').callsFake(() => {
+        const pos = controller.getLoadPosition();
+        return { len: 0, start: pos, end: pos, nextStart: undefined };
+      });
+      loadFragmentSpy = sandbox.stub(
+        BaseStreamController.prototype as any,
+        'loadFragment',
+      );
+    });
+
+    describe('when main found its initPTS before audio chose its start fragment', function () {
+      beforeEach(function () {
+        const controller = audioStreamController as any;
+        controller.state = State.IDLE;
+        hls.trigger(Events.INIT_PTS_FOUND, {
+          id: PlaylistLevelType.MAIN,
+          frag: mainFrag(),
+          initPTS: 0,
+          timescale: 90000,
+          trackId: 0,
+          timestampOffsets: Object.assign([], {
+            3: { baseTime: 0, timescale: 90000 },
+          }),
+        });
+      });
+
+      it('waits on the start fragment of another cc', function () {
+        expect(audioStreamController.state).to.equal(State.WAITING_INIT_PTS);
+        expect(loadFragmentSpy).to.not.have.been.called;
+      });
+
+      it('loads the fragment of the main cc on the next tick', function () {
+        (audioStreamController as any).doTick();
+
+        expect(loadFragmentSpy).to.have.been.calledOnce;
+        const frag = loadFragmentSpy.getCall(0).args[0] as MediaFragment;
+        expect([frag.sn, frag.cc]).to.deep.equal([35, 3]);
+        expect((audioStreamController as any).nextLoadPosition).to.equal(
+          202.04,
+        );
+      });
+    });
+
+    it('loads the fragment of the main cc when audio leaves WAITING_TRACK after main found its initPTS', function () {
+      const controller = audioStreamController as any;
+      controller.mainAnchor = mainFrag();
+      controller.initPTS[3] = { baseTime: 0, timescale: 90000 };
+      controller.state = State.WAITING_TRACK;
+
+      controller.doTick();
+      controller.doTick();
+
+      expect(loadFragmentSpy).to.have.been.calledOnce;
+      const frag = loadFragmentSpy.getCall(0).args[0] as MediaFragment;
+      expect([frag.sn, frag.cc]).to.deep.equal([35, 3]);
+    });
+
+    describe('guards', function () {
+      beforeEach(function () {
+        const controller = audioStreamController as any;
+        controller.mainAnchor = mainFrag();
+        controller.initPTS[3] = { baseTime: 0, timescale: 90000 };
+        controller.state = State.WAITING_INIT_PTS;
+      });
+
+      const expectNoSync = () => {
+        expect((audioStreamController as any).nextLoadPosition).to.equal(
+          202.02,
+        );
+        expect(audioStreamController.state).to.equal(State.IDLE);
+        expect(loadFragmentSpy).to.not.have.been.called;
+      };
+
+      it('does not sync once playback has enough to start', function () {
+        sandbox.stub(hls, 'hasEnoughToStart').get(() => true);
+
+        (audioStreamController as any).doTick();
+
+        expectNoSync();
+      });
+
+      it('does not sync without a main anchor', function () {
+        (audioStreamController as any).mainAnchor = null;
+
+        (audioStreamController as any).doTick();
+
+        expectNoSync();
+      });
+
+      it('does not sync while loading parts', function () {
+        (audioStreamController as any).loadingParts = true;
+
+        (audioStreamController as any).doTick();
+
+        expectNoSync();
+      });
+
+      it('does not sync a VOD track', function () {
+        tracks[0].details!.live = false;
+
+        (audioStreamController as any).doTick();
+
+        expectNoSync();
+      });
+    });
+  });
+
   describe('getLoadPosition with flushImmediate', function () {
     beforeEach(function () {
       (audioStreamController as any).startFragRequested = false;

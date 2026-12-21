@@ -297,6 +297,17 @@ class AudioStreamController
           }
         } else {
           this.state = State.IDLE;
+          // Live start: no waitingData (parked by loadFragment(), or just left WAITING_TRACK) on a cc without initPTS.
+          // INIT_PTS_FOUND will not come again for main's cc: main waits for audio to buffer.
+          const mainAnchor = this.mainAnchor;
+          if (
+            mainAnchor &&
+            !this.hls.hasEnoughToStart &&
+            !this.loadingParts &&
+            this.getLevelDetails()?.live
+          ) {
+            this.syncWithAnchor(mainAnchor, undefined);
+          }
         }
       }
     }
